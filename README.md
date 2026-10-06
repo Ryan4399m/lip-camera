@@ -1,0 +1,96 @@
+This was genereated by Claude
+
+# lipcam
+
+Camera-side lip and jaw tracking that produces the same measurements as the Maya/Ziva face, so real speech and simulated transitions can be compared point for point.
+
+```
+phone/webcam video ──track──────▶ .landmarks.npz ──┐
+                                                   ├─process──▶ .lip.csv + .lip.meta.json
+pipeline output (dataV22.py) ──sim_convert──▶ .sim.csv ──┘       (same columns for both)
+```
+
+Both paths go through the same code: pick named skin points (`points.json`), remove head motion with a similarity fit on points that don't move in speech, subtract the neutral pose, convert to mm, and measure lip width, lip aperture, and jaw displacement in the frontal plane. Every length is also given divided by rest mouth width (`*_rw`), which is what you compare across faces of different size.
+
+## Setup
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install mediapipe opencv-python numpy scipy matplotlib pytest
+curl -L -o face_landmarker.task https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+python -m pytest -q test_geometry.py
+```
+
+Written against mediapipe 0.10.33, which only has the Tasks API (`mp.solutions` is gone). Use `opencv-python`, not the headless build, or the windows won't open. On macOS, give your terminal camera permission.
+
+## First session, on your own face
+
+1. `python lipcam.py live --ruler-mm 50` and sort out framing and lighting.
+2. Press `i` to label mesh indices around the mouth (press again for the whole face, `space` to freeze). Check every index in `points.json` sits where its name says. Fix the file if not.
+3. Press `n` with a relaxed face and lips lightly together. Watch the stabilisation residual while you talk: it should stay well under 0.5 mm. If it jumps when you smile, drop the outer canthi from the stable set.
+4. Hold a ruler flat at lip level, press `c`, and click two marks 50 mm apart. The HUD then shows the ruler scale next to the iris estimate; they should agree within about 10%.
+5. Press `r`, say "ooh", "pa", "ba" a few times, press `r` again. Then:
+
+```bash
+python lipcam.py track takes/take_XXXX.avi --overlay
+python lipcam.py process takes/take_XXXX.landmarks.npz --neutral 0:30 --scale takes/live.calib.json
+```
+
+Watch the overlay video before trusting any numbers.
+
+## Capture protocol for real data
+
+A webcam at 30 fps gives about 2 frames across a 65 ms transition, so measurements should come from high-frame-rate video tracked offline. `live` is for setup and demos.
+
+- **Camera:** phone rear camera at 120 or 240 fps, exposure and focus locked, on a tripod about 1 m away, zoomed so the face fills the frame. Distance matters because the lips sit a few cm in front of the eyes, and the magnification difference between them is roughly that depth over the camera distance: a few percent at 1 m, 5–7% at 40 cm.
+- **Light:** bright and flicker-free. Mains-powered LEDs and fluorescents flicker at 120 Hz in Canada, which shows up as frame-to-frame brightness pulsing at 240 fps and perturbs the tracker. Daylight or DC-powered LED panels avoid it.
+- **Each take:** about 1 s of relaxed neutral first, with the ruler held at lip level for part of it. A clap gives an event you can see and hear to confirm audio sync. Record 5–10 tokens per sound.
+- **Check the file:** `ffprobe -v error -select_streams v:0 -show_entries stream=r_frame_rate,avg_frame_rate,nb_frames,duration take.mov`. If the two frame rates differ, it's variable frame rate; `track` uses the container timestamps, so that's handled, but confirm the duration matches real time.
+- **Audio for Praat:** `ffmpeg -i take.mov -vn -ac 1 -ar 44100 take.wav`.
+- **Scale:** `python lipcam.py calib take.mov --ruler-mm 50 --frame <a frame with the ruler>` writes `take.calib.json`, which `process` picks up automatically.
+- **Data:** `.landmarks.npz` holds coordinates only, no images. Keep raw video under whatever protocol covers the recording.
+
+## Simulation side
+
+The face pipeline writes Python data files like `dataV22.py`: one list of vertex positions per mesh per frame (`x_middleres_<Mesh><frame>`) plus face lists. `sim_convert.py` reads them as data (it never executes them), picks the named points automatically, and writes a CSV that `process` treats exactly like camera data:
+
+```bash
+python sim_convert.py dataV22.py --plot
+python lipcam.py process dataV22.sim.csv --neutral 0:1 --no-stabilise
+```
+
+- **Orientation** is detected from where the lips sit relative to the jaw. The dataV22 face looks down −Z with Y up, so its axes map as `-X,Y,-Z`, and the CSV is written already in the canonical frame.
+- **Points** come from the lip mesh (`OrbicularisOris`) and the jaw bone (`Jaw`), not skin:
+  - The mouth corners are the lateral ends of the opening, found as the extreme of the shortest surface path around each corner.
+  - The inner lip points are the midline edges of the opening.
+  - The outer lip points are the most forward midline points of each lip (labrale superius/inferius), not the vermilion border the camera tracks, so treat `aperture_out` as approximate.
+  - The chin is the bony menton; the camera sees soft tissue about 1 cm lower, which moves slightly more because it is further from the jaw's rotation axis.
+  - Check the picks in `dataV22.sim.png`. To override one, set `"sim": {"mesh": "OrbicularisOris", "vtx": 1234}` for that point in `points.json`.
+- **Stabilisation:** the files contain no skull, and the jaw moves as a pure rotation about a fixed axis, so the skull is fixed in world space. Use `--no-stabilise`.
+- **Jaw angle:** `jaw_rot_x_deg` in the `.sim.csv` is the jaw's rigid rotation from frame 0 (positive = opening). It is exact for the simulation and, unlike chin displacement, doesn't depend on face size.
+- **Multiple files:** several files become one sequence in the order given: `python sim_convert.py pose_000.py pose_001.py ...`.
+
+## Output columns
+
+| Column | Meaning |
+|---|---|
+| `t_ms` | Frame time. Empty for the simulation until solver steps are mapped to real time. |
+| `stab_rms_mm` | Residual of the stable points after the head fit. Your per-frame quality flag. |
+| `stab_scale` | Fitted scale vs neutral; drift away from 1 means the speaker moved toward or away from the camera. |
+| `width` | Lip corner to corner. |
+| `aperture_in`, `aperture_out` | Signed vertical gap between inner (13/14) or outer (0/17) lip midpoints. Negative means the points crossed, which is usually tracker error. |
+| `jaw_dx/dy/dz` | Chin displacement from neutral. |
+| `protrusion_z` | Mean forward motion of the outer lip midpoints. See limitations. |
+| `d_<point>_<axis>_mm` | Per-point displacement from neutral. |
+
+Every metric has a `_mm` and a `_rw` (divided by rest mouth width) version. Axes: x toward the viewer's right, y up, z toward the camera. R and L in point names mean the subject's right and left.
+
+## Limitations to state in any report
+
+- **Depth from one frontal camera is a network guess.** Don't report `protrusion_z` or `jaw_dz` from camera data until you have a calibrated profile view.
+- **Tracker error is the noise floor.** Hand-annotate 50–100 frames, including fast transitions and closures, and don't claim simulation-vs-real differences smaller than the tracker's error in mm. The inner-lip points are the least reliable.
+- **Iris scale is a cross-check,** good to roughly 5–10%: people's irises vary by about ±0.5 mm, and one pixel on a 60 px iris is almost 2%. Use the ruler for reported numbers.
+- **The default 2-D head fit** removes drift, roll and distance changes but not nodding or turning. Those show up as a rising `stab_rms_mm`, so filter on it.
+- **No smoothing is applied.** Smoothing changes peak velocity and time-to-peak, so do it in analysis and report the filter.
+- **Webcam timestamps** are host arrival times, not exposure times. Phone video is better for timing.
+- **Simulation scale is unconfirmed.** At 0.962 mm per unit, the dataV22 mouth is 66 mm wide and the jaw about 190 mm from condyle to chin, roughly 1.3–1.5× an adult. Compare the `_rw` columns until the unit is confirmed.

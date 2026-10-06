@@ -1,0 +1,23 @@
+{
+  "_readme": "One entry per named skin point. 'mediapipe' is the Face Landmarker mesh index; 'sim' is filled automatically by sim_convert.py; set it to {'mesh': 'OrbicularisOris', 'vtx': 1234} (as JSON) to override a pick. R/L are the SUBJECT's right/left. role: lip | jaw | stable. Stable points drive head stabilisation and must not move during speech. Check every mediapipe index with the live view's index overlay (key i) before trusting it.",
+  "points": {
+    "corner_R":       {"mediapipe": 61,  "sim": null, "role": "lip"},
+    "corner_L":       {"mediapipe": 291, "sim": null, "role": "lip"},
+    "upper_outer":    {"mediapipe": 0,   "sim": null, "role": "lip"},
+    "lower_outer":    {"mediapipe": 17,  "sim": null, "role": "lip"},
+    "upper_inner":    {"mediapipe": 13,  "sim": null, "role": "lip"},
+    "lower_inner":    {"mediapipe": 14,  "sim": null, "role": "lip"},
+    "inner_corner_R": {"mediapipe": 78,  "sim": null, "role": "lip"},
+    "inner_corner_L": {"mediapipe": 308, "sim": null, "role": "lip"},
+    "chin":           {"mediapipe": 152, "sim": null, "role": "jaw"},
+
+    "nasion":         {"mediapipe": 168, "sim": null, "role": "stable"},
+    "bridge_1":       {"mediapipe": 6,   "sim": null, "role": "stable"},
+    "bridge_2":       {"mediapipe": 197, "sim": null, "role": "stable"},
+    "bridge_3":       {"mediapipe": 195, "sim": null, "role": "stable"},
+    "canthus_in_R":   {"mediapipe": 133, "sim": null, "role": "stable"},
+    "canthus_in_L":   {"mediapipe": 362, "sim": null, "role": "stable"},
+    "canthus_out_R":  {"mediapipe": 33,  "sim": null, "role": "stable"},
+    "canthus_out_L":  {"mediapipe": 263, "sim": null, "role": "stable"}
+  }
+}
