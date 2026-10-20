@@ -438,13 +438,13 @@ def cmd_track(a):
 # ----------------------------------------------------------------------------- calib
 
 def cmd_calib(a):
-    video = Path(a.video)
+    video = require_file(Path(a.video), "video")
     cap = cv2.VideoCapture(str(video))
     cap.set(cv2.CAP_PROP_POS_FRAMES, a.frame)
     ok, frame = cap.read()
     cap.release()
     if not ok:
-        sys.exit(f"cannot read frame {a.frame} of {video}")
+        sys.exit(f"cannot read frame {a.frame} of video: {video}")
     res = click_ruler(frame, a.ruler_mm)
     if res is None:
         sys.exit("cancelled")
