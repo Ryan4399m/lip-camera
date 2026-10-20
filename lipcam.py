@@ -431,6 +431,8 @@ def cmd_track(a):
     np.savez_compressed(out, landmarks=lm, found=found, t_ms=np.array(ts), width=W, height=H, fps=fps,
                         time_source=time_source, source=str(video), mediapipe_version=tracker.version)
     print(f"wrote {out}: {found.sum()}/{len(found)} frames with a face")
+    if a.overlay:
+        print(f"wrote {sibling(base, '.overlay.mp4')}")
 
 
 # ----------------------------------------------------------------------------- calib
