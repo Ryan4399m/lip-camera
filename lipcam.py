@@ -63,6 +63,15 @@ def sibling(base: Path, suffix: str) -> Path:
     return base.with_name(base.name + suffix)
 
 
+def require_file(path: Path, label: str) -> Path:
+    """Return an existing regular file or stop with an actionable error."""
+    if not path.exists():
+        sys.exit(f"{label} not found: {path}")
+    if not path.is_file():
+        sys.exit(f"{label} is not a file: {path}")
+    return path
+
+
 def parse_range(text, n):
     a, b = (int(x) if x else None for x in text.split(":"))
     a, b = a or 0, n if b is None else b
@@ -352,12 +361,15 @@ def cmd_live(a):
 # ----------------------------------------------------------------------------- track
 
 def cmd_track(a):
-    video = Path(a.video)
-    base = base_of(video)
+    video = require_file(Path(a.video), "video")
+    base = base_of(Path(a.output)) if a.output else base_of(video)
     cap = cv2.VideoCapture(str(video))
     if not cap.isOpened():
-        sys.exit(f"cannot open {video}")
+        sys.exit(f"cannot open video: {video}")
     W, H = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    if W <= 0 or H <= 0:
+        cap.release()
+        sys.exit(f"video has no readable frames: {video}")
     fps = cap.get(cv2.CAP_PROP_FPS) or 0.0
     n_hint = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     side = video.with_suffix(".frames.csv")
@@ -371,6 +383,9 @@ def cmd_track(a):
     if a.overlay:
         writer = cv2.VideoWriter(str(sibling(base, ".overlay.mp4")), cv2.VideoWriter_fourcc(*"mp4v"),
                                  fps or 30.0, (W, H))
+        if not writer.isOpened():
+            cap.release()
+            sys.exit(f"could not create overlay video: {sibling(base, '.overlay.mp4')}")
 
     Ls, ts = [], []
     t_prev, i, t_start = None, 0, time.perf_counter()
@@ -579,6 +594,7 @@ def main():
 
     s = sub.add_parser("track", help="track a recorded video -> .landmarks.npz")
     s.add_argument("video")
+    s.add_argument("--output", help="output basename or .landmarks.npz path")
     s.add_argument("--overlay", action="store_true", help="also write <name>.overlay.mp4 for checking")
     s.set_defaults(fn=cmd_track)
 
