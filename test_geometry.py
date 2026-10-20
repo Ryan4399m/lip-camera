@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 import geometry as G
@@ -49,6 +50,26 @@ def test_track_help_mentions_local_video_output():
     )
     assert "path to a local video file" in result.stdout
     assert "--output" in result.stdout
+
+
+def test_open_video_decodes_common_container(tmp_path):
+    source = tmp_path / "source.avi"
+    writer = cv2.VideoWriter(str(source), cv2.VideoWriter_fourcc(*"MJPG"), 12.0, (32, 24))
+    assert writer.isOpened()
+    writer.write(np.zeros((24, 32, 3), dtype=np.uint8))
+    writer.release()
+    cap = lipcam.open_video(source)
+    ok, frame = cap.read()
+    cap.release()
+    assert ok and frame.shape[:2] == (24, 32)
+
+
+def test_load_frame_times_ignores_invalid_sidecar(tmp_path, capsys):
+    sidecar = tmp_path / "take.frames.csv"
+    sidecar.write_text("frame,t_ms\n0,not-a-time\n")
+    assert lipcam.load_frame_times(sidecar) is None
+    assert "ignoring invalid frame timing sidecar" in capsys.readouterr().out
+
 
 # A rough face in mm, canonical frame (x right, y up, z toward camera), origin at nasion.
 FACE_MM = {

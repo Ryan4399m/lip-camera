@@ -72,6 +72,44 @@ def require_file(path: Path, label: str) -> Path:
     return path
 
 
+def open_video(path: Path):
+    """Open a video by content using available OpenCV backends, not its suffix."""
+    backends = []
+    for name in ("CAP_FFMPEG", "CAP_AVFOUNDATION", "CAP_ANY"):
+        backend = getattr(cv2, name, None)
+        if backend is not None and backend not in backends:
+            backends.append(backend)
+    for backend in backends:
+        cap = cv2.VideoCapture(str(path), backend)
+        if not cap.isOpened():
+            cap.release()
+            continue
+        ok, frame = cap.read()
+        if ok and frame is not None and frame.size:
+            cap.release()
+            reopened = cv2.VideoCapture(str(path), backend)
+            if reopened.isOpened():
+                return reopened
+            reopened.release()
+        cap.release()
+    sys.exit(f"could not decode any frames from video: {path}")
+
+
+def load_frame_times(path: Path) -> np.ndarray | None:
+    """Load live-capture timestamps, ignoring absent or invalid sidecars."""
+    if not path.exists():
+        return None
+    try:
+        values = np.loadtxt(path, delimiter=",", skiprows=1, usecols=1, ndmin=1)
+    except (OSError, ValueError):
+        print(f"warning: ignoring invalid frame timing sidecar: {path}")
+        return None
+    if values.ndim != 1 or len(values) == 0 or not np.isfinite(values).all():
+        print(f"warning: ignoring invalid frame timing sidecar: {path}")
+        return None
+    return values.astype(float)
+
+
 def track_base(video: Path, output: str | None) -> Path:
     """Resolve the shared basename for landmark and optional overlay outputs."""
     return base_of(Path(output)) if output else base_of(video)
@@ -369,9 +407,7 @@ def cmd_track(a):
     video = require_file(Path(a.video), "video")
     base = track_base(video, a.output)
     base.parent.mkdir(parents=True, exist_ok=True)
-    cap = cv2.VideoCapture(str(video))
-    if not cap.isOpened():
-        sys.exit(f"cannot open video: {video}")
+    cap = open_video(video)
     W, H = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     if W <= 0 or H <= 0:
         cap.release()
@@ -379,7 +415,7 @@ def cmd_track(a):
     fps = cap.get(cv2.CAP_PROP_FPS) or 0.0
     n_hint = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     side = video.with_suffix(".frames.csv")
-    side_t = np.loadtxt(side, delimiter=",", skiprows=1, usecols=1, ndmin=1) if side.exists() else None
+    side_t = load_frame_times(side)
     time_source = "sidecar host arrival times" if side_t is not None else "container timestamps"
     print(f"{video.name}: {W}x{H}, {fps:.2f} fps nominal, ~{n_hint} frames, time from {time_source}")
 
@@ -439,7 +475,7 @@ def cmd_track(a):
 
 def cmd_calib(a):
     video = require_file(Path(a.video), "video")
-    cap = cv2.VideoCapture(str(video))
+    cap = open_video(video)
     cap.set(cv2.CAP_PROP_POS_FRAMES, a.frame)
     ok, frame = cap.read()
     cap.release()

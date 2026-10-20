@@ -57,6 +57,10 @@ recording. With it, the landmark file is written as
 `<output>.landmarks.npz`, and `--overlay` writes `<output>.overlay.mp4`.
 The original recording is never modified. Tracking stores landmarks and timing,
 not video frames, so the source video can remain in its original location.
+The loader tries the installed FFmpeg, macOS AVFoundation, and default OpenCV
+backends, so the filename extension is not restricted by this application.
+A format is usable only when one of those backends has a decoder for its
+container and codec; an unsupported codec produces an explicit decode error.
 
 ## Capture protocol for real data
 
