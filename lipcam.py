@@ -603,7 +603,8 @@ def main():
     s = sub.add_parser("track", help="track a recorded video -> .landmarks.npz")
     s.add_argument("video", help="path to a local video file (.mov, .mp4, .avi, ...)")
     s.add_argument("--output", help="output basename or .landmarks.npz path")
-    s.add_argument("--overlay", action="store_true", help="also write <name>.overlay.mp4 for checking")
+    s.add_argument("--overlay", action="store_true",
+                   help="also write <output>.overlay.mp4 with mapped points for checking")
     s.set_defaults(fn=cmd_track)
 
     s = sub.add_parser("calib", help="ruler calibration on one video frame -> .calib.json")
