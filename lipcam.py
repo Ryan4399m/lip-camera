@@ -363,6 +363,7 @@ def cmd_live(a):
 def cmd_track(a):
     video = require_file(Path(a.video), "video")
     base = base_of(Path(a.output)) if a.output else base_of(video)
+    base.parent.mkdir(parents=True, exist_ok=True)
     cap = cv2.VideoCapture(str(video))
     if not cap.isOpened():
         sys.exit(f"cannot open video: {video}")
