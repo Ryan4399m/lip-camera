@@ -11,6 +11,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import pytest
 
 import geometry as G
 import lipcam
@@ -105,6 +106,24 @@ def test_umeyama_never_reflects():
     for _ in range(50):
         A, B = RNG.normal(size=(6, 3)), RNG.normal(size=(6, 3))
         assert np.linalg.det(G.umeyama(A, B)[1]) > 0
+
+
+def test_axes_matrix_rejects_invalid_axis_name():
+    with pytest.raises(ValueError, match="invalid entry"):
+        G.axes_matrix("X,Q,Z")
+
+
+def test_umeyama_rejects_nan_and_degenerate_points():
+    with pytest.raises(ValueError, match="finite"):
+        G.umeyama(np.array([[0.0, 0.0], [1.0, np.nan]]), np.ones((2, 2)))
+    with pytest.raises(ValueError, match="identical"):
+        G.umeyama(np.zeros((3, 2)), np.ones((3, 2)))
+
+
+def test_iris_diameter_returns_nan_for_missing_iris_points():
+    C = np.zeros((478, 3))
+    C[469, 0] = np.nan
+    assert np.isnan(G.iris_diameter_px(C))
 
 
 def test_iris_diameter_is_order_independent():

@@ -346,7 +346,10 @@ def cmd_live(a):
                     if collecting == 0:
                         B = np.stack(buf)
                         neutral = G.neutral_template(B, np.ones(len(B), bool), stable, 0, len(B), planar=True)
-                        iris_mm_per_px = G.IRIS_DIAMETER_MM / float(np.median(iris_buf))
+                        iris_values = np.asarray(iris_buf, dtype=float)
+                        iris_values = iris_values[np.isfinite(iris_values)]
+                        iris_mm_per_px = (G.IRIS_DIAMETER_MM / float(np.median(iris_values))
+                                          if len(iris_values) else None)
                         if neutral[names.index("corner_R"), 0] > neutral[names.index("corner_L"), 0]:
                             print("warning: corner_R is right of corner_L in the image. "
                                   "Is the video mirrored, or are the labels swapped?")
@@ -355,16 +358,22 @@ def cmd_live(a):
                     hud.append(("press n: relaxed face, lips lightly together", COL_TEXT))
                 elif neutral is not None:
                     scale = mm_per_px or iris_mm_per_px
-                    Q, rms, _ = G.stabilise(P[None], [True], stable, neutral, planar=True)
-                    m, rest = G.frontal_metrics(Q * scale, neutral * scale, names)
-                    src = f"ruler {mm_per_px:.4f}" if mm_per_px else "iris"
-                    hud += [
-                        (f"scale {src} mm/px   (iris estimate {iris_mm_per_px:.4f})", COL_TEXT),
-                        (f"stabilisation residual {rms[0] * scale:.2f} mm", COL_TEXT if rms[0] * scale < 0.5 else COL_WARN),
-                        (f"width {m['width'][0]:5.1f} mm ({m['width'][0] - rest:+.1f})   "
-                         f"aperture in {m['aperture_in'][0]:5.1f}  out {m['aperture_out'][0]:5.1f} mm", COL_TEXT),
-                        (f"jaw dx {m['jaw_dx'][0]:+5.1f}  dy {m['jaw_dy'][0]:+5.1f} mm", COL_TEXT),
-                    ]
+                    if scale is None:
+                        hud.append(("iris unavailable; use ruler calibration", COL_WARN))
+                    else:
+                        Q, rms, _ = G.stabilise(P[None], [True], stable, neutral, planar=True)
+                        m, rest = G.frontal_metrics(Q * scale, neutral * scale, names)
+                        src = f"ruler {mm_per_px:.4f}" if mm_per_px else "iris"
+                        iris_text = f"{iris_mm_per_px:.4f}" if iris_mm_per_px else "unavailable"
+                        hud += [
+                            (f"scale {src} mm/px   (iris estimate {iris_text})", COL_TEXT),
+                            (f"stabilisation residual {rms[0] * scale:.2f} mm",
+                             COL_TEXT if rms[0] * scale < 0.5 else COL_WARN),
+                            (f"width {m['width'][0]:5.1f} mm ({m['width'][0] - rest:+.1f})   "
+                             f"aperture in {m['aperture_in'][0]:5.1f}  out {m['aperture_out'][0]:5.1f} mm",
+                             COL_TEXT),
+                            (f"jaw dx {m['jaw_dx'][0]:+5.1f}  dy {m['jaw_dy'][0]:+5.1f} mm", COL_TEXT),
+                        ]
             draw_hud(vis, hud)
         if vis is not None:
             cv2.imshow(win, vis)
@@ -512,7 +521,13 @@ def load_camera(a, inp, names, spec):
     meta = {"kind": "camera", "time_source": str(d["time_source"]),
             "mediapipe_version": str(d["mediapipe_version"]), "source_video": str(d["source"])}
 
-    iris = [G.iris_diameter_px(C[i]) for i in range(a0, a1) if found[i]] if C.shape[1] >= 478 else []
+    iris = []
+    if C.shape[1] >= 478:
+        for i in range(a0, a1):
+            if found[i]:
+                diameter = G.iris_diameter_px(C[i])
+                if np.isfinite(diameter):
+                    iris.append(diameter)
     iris_scale = G.IRIS_DIAMETER_MM / float(np.median(iris)) if iris else None
     calib = sibling(base_of(inp), ".calib.json")
     if a.scale == "auto":

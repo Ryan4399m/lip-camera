@@ -45,7 +45,10 @@ def axes_matrix(text: str) -> np.ndarray:
     if len(toks) != 3:
         raise ValueError(f"axes '{text}' needs three comma-separated entries")
     for row, tok in enumerate(toks):
-        M[row, "XYZ".index(tok.lstrip("+-"))] = -1.0 if tok.startswith("-") else 1.0
+        axis = tok.lstrip("+-")
+        if axis not in "XYZ" or len(axis) != 1:
+            raise ValueError(f"axes '{text}' contains invalid entry '{tok}'")
+        M[row, "XYZ".index(axis)] = -1.0 if tok.startswith("-") else 1.0
     if abs(abs(np.linalg.det(M)) - 1.0) > 1e-9:
         raise ValueError(f"axes '{text}' is not a permutation of X,Y,Z")
     return M
@@ -58,15 +61,22 @@ def umeyama(src: np.ndarray, dst: np.ndarray, with_scale: bool = True):
     """
     src = np.asarray(src, dtype=np.float64)
     dst = np.asarray(dst, dtype=np.float64)
+    if src.ndim != 2 or dst.shape != src.shape or src.shape[1] not in (2, 3):
+        raise ValueError("src and dst must have matching (n, 2) or (n, 3) shapes")
     n, d = src.shape
+    if n < d or not np.isfinite(src).all() or not np.isfinite(dst).all():
+        raise ValueError("src and dst need enough finite corresponding points")
     mu_s, mu_d = src.mean(0), dst.mean(0)
     sc, dc = src - mu_s, dst - mu_d
+    variance = (sc ** 2).sum() / n
+    if variance <= np.finfo(float).eps:
+        raise ValueError("src points must not all be identical")
     U, D, Vt = np.linalg.svd(dc.T @ sc / n)
     S = np.eye(d)
     if np.linalg.det(U) * np.linalg.det(Vt) < 0:   # forbid reflections
         S[-1, -1] = -1.0
     R = U @ S @ Vt
-    s = float(np.trace(np.diag(D) @ S) / ((sc ** 2).sum() / n)) if with_scale else 1.0
+    s = float(np.trace(np.diag(D) @ S) / variance) if with_scale else 1.0
     t = mu_d - s * R @ mu_s
     return s, R, t
 
@@ -91,7 +101,13 @@ def apply(s: float, R: np.ndarray, t: np.ndarray, pts: np.ndarray) -> np.ndarray
 def neutral_template(P, found, stable, a, b, planar=False) -> np.ndarray:
     """Average of frames [a, b) after aligning each to the first tracked one on the
     stable points. P: (T, n, 3). Returns (n, 3) in the first frame's units."""
-    idx = [i for i in range(a, b) if found[i]]
+    P = np.asarray(P, dtype=np.float64)
+    found = np.asarray(found, dtype=bool)
+    stable = np.asarray(stable, dtype=int)
+    if P.ndim != 3 or len(found) != len(P) or len(stable) < 2:
+        raise ValueError("P, found, and stable points have incompatible shapes")
+    valid = np.isfinite(P[:, stable]).all(axis=(1, 2))
+    idx = [i for i in range(a, b) if found[i] and valid[i]]
     if not idx:
         raise ValueError(f"no tracked frames in neutral range {a}:{b}")
     ref = P[idx[0]]
@@ -106,12 +122,20 @@ def stabilise(P, found, stable, neutral, planar=False):
     the fitted scale (T,). A rising residual means the 'stable' points moved relative
     to each other (expression, bad tracking) or the head rotated out of plane.
     """
+    P = np.asarray(P, dtype=np.float64)
+    found = np.asarray(found, dtype=bool)
+    stable = np.asarray(stable, dtype=int)
+    neutral = np.asarray(neutral, dtype=np.float64)
+    if P.ndim != 3 or len(found) != len(P) or len(stable) < 2:
+        raise ValueError("P, found, and stable points have incompatible shapes")
+    if neutral.shape != P.shape[1:] or not np.isfinite(neutral[stable]).all():
+        raise ValueError("neutral must match one frame and contain finite stable points")
     T = P.shape[0]
     Q = np.full_like(P, np.nan, dtype=np.float64)
     rms = np.full(T, np.nan)
     scale = np.full(T, np.nan)
     for i in range(T):
-        if not found[i]:
+        if not found[i] or not np.isfinite(P[i, stable]).all():
             continue
         s, R, t = fit_similarity(P[i, stable], neutral[stable], planar)
         Q[i] = apply(s, R, t, P[i])
@@ -127,9 +151,14 @@ def iris_diameter_px(C: np.ndarray) -> float:
     """Horizontal iris diameter from canonical landmarks (478, 3), averaged over both
     eyes. Independent of the boundary-point order: the horizontal diameter is the
     pair of boundary points with the largest x separation."""
+    C = np.asarray(C, dtype=np.float64)
+    if C.ndim != 2 or C.shape[0] <= max(max(r) for r in IRIS_RINGS) or C.shape[1] < 2:
+        raise ValueError("C must contain the 478-point MediaPipe landmark layout")
     ds = []
     for ring in IRIS_RINGS:
         pts = C[list(ring), :2]
+        if not np.isfinite(pts).all():
+            return float("nan")
         pairs = [(i, j) for i in range(4) for j in range(i + 1, 4)]
         i, j = max(pairs, key=lambda p: abs(pts[p[0], 0] - pts[p[1], 0]))
         ds.append(np.linalg.norm(pts[i] - pts[j]))
