@@ -31,6 +31,16 @@ def test_track_output_base_accepts_landmark_output_path(tmp_path):
     output = tmp_path / "mapped" / "face.landmarks.npz"
     assert lipcam.track_base(video, str(output)) == tmp_path / "mapped" / "face"
 
+
+def test_require_file_rejects_missing_video(tmp_path):
+    missing = tmp_path / "missing.mp4"
+    try:
+        lipcam.require_file(missing, "video")
+    except SystemExit as exc:
+        assert str(exc) == f"video not found: {missing}"
+    else:
+        raise AssertionError("missing video should be rejected")
+
 # A rough face in mm, canonical frame (x right, y up, z toward camera), origin at nasion.
 FACE_MM = {
     "nasion": (0, 0, 0), "bridge_1": (0, -8, 3), "bridge_2": (0, -16, 7), "bridge_3": (0, -24, 11),
