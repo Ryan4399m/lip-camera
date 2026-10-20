@@ -12,12 +12,24 @@ from pathlib import Path
 import numpy as np
 
 import geometry as G
+import lipcam
 
 HERE = Path(__file__).resolve().parent
 SPEC = json.loads((HERE / "points.json").read_text())["points"]
 NAMES = list(SPEC)
 STABLE = [i for i, n in enumerate(NAMES) if SPEC[n]["role"] == "stable"]
 RNG = np.random.default_rng(0)
+
+
+def test_track_output_base_defaults_to_video_stem(tmp_path):
+    video = tmp_path / "recording.mov"
+    assert lipcam.track_base(video, None) == tmp_path / "recording"
+
+
+def test_track_output_base_accepts_landmark_output_path(tmp_path):
+    video = tmp_path / "recording.mov"
+    output = tmp_path / "mapped" / "face.landmarks.npz"
+    assert lipcam.track_base(video, str(output)) == tmp_path / "mapped" / "face"
 
 # A rough face in mm, canonical frame (x right, y up, z toward camera), origin at nasion.
 FACE_MM = {

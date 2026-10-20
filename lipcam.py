@@ -72,6 +72,11 @@ def require_file(path: Path, label: str) -> Path:
     return path
 
 
+def track_base(video: Path, output: str | None) -> Path:
+    """Resolve the shared basename for landmark and optional overlay outputs."""
+    return base_of(Path(output)) if output else base_of(video)
+
+
 def parse_range(text, n):
     a, b = (int(x) if x else None for x in text.split(":"))
     a, b = a or 0, n if b is None else b
@@ -362,7 +367,7 @@ def cmd_live(a):
 
 def cmd_track(a):
     video = require_file(Path(a.video), "video")
-    base = base_of(Path(a.output)) if a.output else base_of(video)
+    base = track_base(video, a.output)
     base.parent.mkdir(parents=True, exist_ok=True)
     cap = cv2.VideoCapture(str(video))
     if not cap.isOpened():
