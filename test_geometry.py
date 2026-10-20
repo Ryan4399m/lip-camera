@@ -41,6 +41,15 @@ def test_require_file_rejects_missing_video(tmp_path):
     else:
         raise AssertionError("missing video should be rejected")
 
+
+def test_track_help_mentions_local_video_output():
+    result = subprocess.run(
+        [sys.executable, str(HERE / "lipcam.py"), "track", "--help"],
+        check=True, capture_output=True, text=True,
+    )
+    assert "path to a local video file" in result.stdout
+    assert "--output" in result.stdout
+
 # A rough face in mm, canonical frame (x right, y up, z toward camera), origin at nasion.
 FACE_MM = {
     "nasion": (0, 0, 0), "bridge_1": (0, -8, 3), "bridge_2": (0, -16, 7), "bridge_3": (0, -24, 11),
