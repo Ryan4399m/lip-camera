@@ -9,15 +9,68 @@ import subprocess
 import sys
 from pathlib import Path
 
+import cv2
 import numpy as np
+import pytest
 
 import geometry as G
+import lipcam
 
 HERE = Path(__file__).resolve().parent
 SPEC = json.loads((HERE / "points.json").read_text())["points"]
 NAMES = list(SPEC)
 STABLE = [i for i, n in enumerate(NAMES) if SPEC[n]["role"] == "stable"]
 RNG = np.random.default_rng(0)
+
+
+def test_track_output_base_defaults_to_video_stem(tmp_path):
+    video = tmp_path / "recording.mov"
+    assert lipcam.track_base(video, None) == tmp_path / "recording"
+
+
+def test_track_output_base_accepts_landmark_output_path(tmp_path):
+    video = tmp_path / "recording.mov"
+    output = tmp_path / "mapped" / "face.landmarks.npz"
+    assert lipcam.track_base(video, str(output)) == tmp_path / "mapped" / "face"
+
+
+def test_require_file_rejects_missing_video(tmp_path):
+    missing = tmp_path / "missing.mp4"
+    try:
+        lipcam.require_file(missing, "video")
+    except SystemExit as exc:
+        assert str(exc) == f"video not found: {missing}"
+    else:
+        raise AssertionError("missing video should be rejected")
+
+
+def test_track_help_mentions_local_video_output():
+    result = subprocess.run(
+        [sys.executable, str(HERE / "lipcam.py"), "track", "--help"],
+        check=True, capture_output=True, text=True,
+    )
+    assert "path to a local video file" in result.stdout
+    assert "--output" in result.stdout
+
+
+def test_open_video_decodes_common_container(tmp_path):
+    source = tmp_path / "source.avi"
+    writer = cv2.VideoWriter(str(source), cv2.VideoWriter_fourcc(*"MJPG"), 12.0, (32, 24))
+    assert writer.isOpened()
+    writer.write(np.zeros((24, 32, 3), dtype=np.uint8))
+    writer.release()
+    cap = lipcam.open_video(source)
+    ok, frame = cap.read()
+    cap.release()
+    assert ok and frame.shape[:2] == (24, 32)
+
+
+def test_load_frame_times_ignores_invalid_sidecar(tmp_path, capsys):
+    sidecar = tmp_path / "take.frames.csv"
+    sidecar.write_text("frame,t_ms\n0,not-a-time\n")
+    assert lipcam.load_frame_times(sidecar) is None
+    assert "ignoring invalid frame timing sidecar" in capsys.readouterr().out
+
 
 # A rough face in mm, canonical frame (x right, y up, z toward camera), origin at nasion.
 FACE_MM = {
@@ -53,6 +106,24 @@ def test_umeyama_never_reflects():
     for _ in range(50):
         A, B = RNG.normal(size=(6, 3)), RNG.normal(size=(6, 3))
         assert np.linalg.det(G.umeyama(A, B)[1]) > 0
+
+
+def test_axes_matrix_rejects_invalid_axis_name():
+    with pytest.raises(ValueError, match="invalid entry"):
+        G.axes_matrix("X,Q,Z")
+
+
+def test_umeyama_rejects_nan_and_degenerate_points():
+    with pytest.raises(ValueError, match="finite"):
+        G.umeyama(np.array([[0.0, 0.0], [1.0, np.nan]]), np.ones((2, 2)))
+    with pytest.raises(ValueError, match="identical"):
+        G.umeyama(np.zeros((3, 2)), np.ones((3, 2)))
+
+
+def test_iris_diameter_returns_nan_for_missing_iris_points():
+    C = np.zeros((478, 3))
+    C[469, 0] = np.nan
+    assert np.isnan(G.iris_diameter_px(C))
 
 
 def test_iris_diameter_is_order_independent():

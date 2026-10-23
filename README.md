@@ -38,6 +38,30 @@ python lipcam.py process takes/take_XXXX.landmarks.npz --neutral 0:30 --scale ta
 
 Watch the overlay video before trusting any numbers.
 
+## Map a video already on your laptop
+
+You do not need to copy a recording into `takes/`. Pass its full or relative
+path directly to `track`; common video containers such as `.mov`, `.mp4`, and
+`.avi` are read through OpenCV:
+
+```bash
+python lipcam.py track "/Users/me/Movies/face_take.mov" \
+  --output takes/face_take --overlay
+python lipcam.py calib "/Users/me/Movies/face_take.mov" --ruler-mm 50 --frame 30
+python lipcam.py process takes/face_take.landmarks.npz \
+  --neutral 0:30 --scale takes/face_take.calib.json
+```
+
+`--output` is optional. Without it, the generated files sit beside the source
+recording. With it, the landmark file is written as
+`<output>.landmarks.npz`, and `--overlay` writes `<output>.overlay.mp4`.
+The original recording is never modified. Tracking stores landmarks and timing,
+not video frames, so the source video can remain in its original location.
+The loader tries the installed FFmpeg, macOS AVFoundation, and default OpenCV
+backends, so the filename extension is not restricted by this application.
+A format is usable only when one of those backends has a decoder for its
+container and codec; an unsupported codec produces an explicit decode error.
+
 ## Capture protocol for real data
 
 A webcam at 30 fps gives about 2 frames across a 65 ms transition, so measurements should come from high-frame-rate video tracked offline. `live` is for setup and demos.

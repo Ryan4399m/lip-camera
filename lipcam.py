@@ -63,6 +63,58 @@ def sibling(base: Path, suffix: str) -> Path:
     return base.with_name(base.name + suffix)
 
 
+def require_file(path: Path, label: str) -> Path:
+    """Return an existing regular file or stop with an actionable error."""
+    if not path.exists():
+        sys.exit(f"{label} not found: {path}")
+    if not path.is_file():
+        sys.exit(f"{label} is not a file: {path}")
+    return path
+
+
+def open_video(path: Path):
+    """Open a video by content using available OpenCV backends, not its suffix."""
+    backends = []
+    for name in ("CAP_FFMPEG", "CAP_AVFOUNDATION", "CAP_ANY"):
+        backend = getattr(cv2, name, None)
+        if backend is not None and backend not in backends:
+            backends.append(backend)
+    for backend in backends:
+        cap = cv2.VideoCapture(str(path), backend)
+        if not cap.isOpened():
+            cap.release()
+            continue
+        ok, frame = cap.read()
+        if ok and frame is not None and frame.size:
+            cap.release()
+            reopened = cv2.VideoCapture(str(path), backend)
+            if reopened.isOpened():
+                return reopened
+            reopened.release()
+        cap.release()
+    sys.exit(f"could not decode any frames from video: {path}")
+
+
+def load_frame_times(path: Path) -> np.ndarray | None:
+    """Load live-capture timestamps, ignoring absent or invalid sidecars."""
+    if not path.exists():
+        return None
+    try:
+        values = np.loadtxt(path, delimiter=",", skiprows=1, usecols=1, ndmin=1)
+    except (OSError, ValueError):
+        print(f"warning: ignoring invalid frame timing sidecar: {path}")
+        return None
+    if values.ndim != 1 or len(values) == 0 or not np.isfinite(values).all():
+        print(f"warning: ignoring invalid frame timing sidecar: {path}")
+        return None
+    return values.astype(float)
+
+
+def track_base(video: Path, output: str | None) -> Path:
+    """Resolve the shared basename for landmark and optional overlay outputs."""
+    return base_of(Path(output)) if output else base_of(video)
+
+
 def parse_range(text, n):
     a, b = (int(x) if x else None for x in text.split(":"))
     a, b = a or 0, n if b is None else b
@@ -294,7 +346,10 @@ def cmd_live(a):
                     if collecting == 0:
                         B = np.stack(buf)
                         neutral = G.neutral_template(B, np.ones(len(B), bool), stable, 0, len(B), planar=True)
-                        iris_mm_per_px = G.IRIS_DIAMETER_MM / float(np.median(iris_buf))
+                        iris_values = np.asarray(iris_buf, dtype=float)
+                        iris_values = iris_values[np.isfinite(iris_values)]
+                        iris_mm_per_px = (G.IRIS_DIAMETER_MM / float(np.median(iris_values))
+                                          if len(iris_values) else None)
                         if neutral[names.index("corner_R"), 0] > neutral[names.index("corner_L"), 0]:
                             print("warning: corner_R is right of corner_L in the image. "
                                   "Is the video mirrored, or are the labels swapped?")
@@ -303,16 +358,22 @@ def cmd_live(a):
                     hud.append(("press n: relaxed face, lips lightly together", COL_TEXT))
                 elif neutral is not None:
                     scale = mm_per_px or iris_mm_per_px
-                    Q, rms, _ = G.stabilise(P[None], [True], stable, neutral, planar=True)
-                    m, rest = G.frontal_metrics(Q * scale, neutral * scale, names)
-                    src = f"ruler {mm_per_px:.4f}" if mm_per_px else "iris"
-                    hud += [
-                        (f"scale {src} mm/px   (iris estimate {iris_mm_per_px:.4f})", COL_TEXT),
-                        (f"stabilisation residual {rms[0] * scale:.2f} mm", COL_TEXT if rms[0] * scale < 0.5 else COL_WARN),
-                        (f"width {m['width'][0]:5.1f} mm ({m['width'][0] - rest:+.1f})   "
-                         f"aperture in {m['aperture_in'][0]:5.1f}  out {m['aperture_out'][0]:5.1f} mm", COL_TEXT),
-                        (f"jaw dx {m['jaw_dx'][0]:+5.1f}  dy {m['jaw_dy'][0]:+5.1f} mm", COL_TEXT),
-                    ]
+                    if scale is None:
+                        hud.append(("iris unavailable; use ruler calibration", COL_WARN))
+                    else:
+                        Q, rms, _ = G.stabilise(P[None], [True], stable, neutral, planar=True)
+                        m, rest = G.frontal_metrics(Q * scale, neutral * scale, names)
+                        src = f"ruler {mm_per_px:.4f}" if mm_per_px else "iris"
+                        iris_text = f"{iris_mm_per_px:.4f}" if iris_mm_per_px else "unavailable"
+                        hud += [
+                            (f"scale {src} mm/px   (iris estimate {iris_text})", COL_TEXT),
+                            (f"stabilisation residual {rms[0] * scale:.2f} mm",
+                             COL_TEXT if rms[0] * scale < 0.5 else COL_WARN),
+                            (f"width {m['width'][0]:5.1f} mm ({m['width'][0] - rest:+.1f})   "
+                             f"aperture in {m['aperture_in'][0]:5.1f}  out {m['aperture_out'][0]:5.1f} mm",
+                             COL_TEXT),
+                            (f"jaw dx {m['jaw_dx'][0]:+5.1f}  dy {m['jaw_dy'][0]:+5.1f} mm", COL_TEXT),
+                        ]
             draw_hud(vis, hud)
         if vis is not None:
             cv2.imshow(win, vis)
@@ -352,16 +413,18 @@ def cmd_live(a):
 # ----------------------------------------------------------------------------- track
 
 def cmd_track(a):
-    video = Path(a.video)
-    base = base_of(video)
-    cap = cv2.VideoCapture(str(video))
-    if not cap.isOpened():
-        sys.exit(f"cannot open {video}")
+    video = require_file(Path(a.video), "video")
+    base = track_base(video, a.output)
+    base.parent.mkdir(parents=True, exist_ok=True)
+    cap = open_video(video)
     W, H = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    if W <= 0 or H <= 0:
+        cap.release()
+        sys.exit(f"video has no readable frames: {video}")
     fps = cap.get(cv2.CAP_PROP_FPS) or 0.0
     n_hint = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     side = video.with_suffix(".frames.csv")
-    side_t = np.loadtxt(side, delimiter=",", skiprows=1, usecols=1, ndmin=1) if side.exists() else None
+    side_t = load_frame_times(side)
     time_source = "sidecar host arrival times" if side_t is not None else "container timestamps"
     print(f"{video.name}: {W}x{H}, {fps:.2f} fps nominal, ~{n_hint} frames, time from {time_source}")
 
@@ -371,6 +434,9 @@ def cmd_track(a):
     if a.overlay:
         writer = cv2.VideoWriter(str(sibling(base, ".overlay.mp4")), cv2.VideoWriter_fourcc(*"mp4v"),
                                  fps or 30.0, (W, H))
+        if not writer.isOpened():
+            cap.release()
+            sys.exit(f"could not create overlay video: {sibling(base, '.overlay.mp4')}")
 
     Ls, ts = [], []
     t_prev, i, t_start = None, 0, time.perf_counter()
@@ -410,18 +476,20 @@ def cmd_track(a):
     np.savez_compressed(out, landmarks=lm, found=found, t_ms=np.array(ts), width=W, height=H, fps=fps,
                         time_source=time_source, source=str(video), mediapipe_version=tracker.version)
     print(f"wrote {out}: {found.sum()}/{len(found)} frames with a face")
+    if a.overlay:
+        print(f"wrote {sibling(base, '.overlay.mp4')}")
 
 
 # ----------------------------------------------------------------------------- calib
 
 def cmd_calib(a):
-    video = Path(a.video)
-    cap = cv2.VideoCapture(str(video))
+    video = require_file(Path(a.video), "video")
+    cap = open_video(video)
     cap.set(cv2.CAP_PROP_POS_FRAMES, a.frame)
     ok, frame = cap.read()
     cap.release()
     if not ok:
-        sys.exit(f"cannot read frame {a.frame} of {video}")
+        sys.exit(f"cannot read frame {a.frame} of video: {video}")
     res = click_ruler(frame, a.ruler_mm)
     if res is None:
         sys.exit("cancelled")
@@ -453,7 +521,13 @@ def load_camera(a, inp, names, spec):
     meta = {"kind": "camera", "time_source": str(d["time_source"]),
             "mediapipe_version": str(d["mediapipe_version"]), "source_video": str(d["source"])}
 
-    iris = [G.iris_diameter_px(C[i]) for i in range(a0, a1) if found[i]] if C.shape[1] >= 478 else []
+    iris = []
+    if C.shape[1] >= 478:
+        for i in range(a0, a1):
+            if found[i]:
+                diameter = G.iris_diameter_px(C[i])
+                if np.isfinite(diameter):
+                    iris.append(diameter)
     iris_scale = G.IRIS_DIAMETER_MM / float(np.median(iris)) if iris else None
     calib = sibling(base_of(inp), ".calib.json")
     if a.scale == "auto":
@@ -578,8 +652,10 @@ def main():
     s.set_defaults(fn=cmd_live)
 
     s = sub.add_parser("track", help="track a recorded video -> .landmarks.npz")
-    s.add_argument("video")
-    s.add_argument("--overlay", action="store_true", help="also write <name>.overlay.mp4 for checking")
+    s.add_argument("video", help="path to a local video file (.mov, .mp4, .avi, ...)")
+    s.add_argument("--output", help="output basename or .landmarks.npz path")
+    s.add_argument("--overlay", action="store_true",
+                   help="also write <output>.overlay.mp4 with mapped points for checking")
     s.set_defaults(fn=cmd_track)
 
     s = sub.add_parser("calib", help="ruler calibration on one video frame -> .calib.json")
