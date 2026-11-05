@@ -18,6 +18,29 @@
     "canthus_in_R":   {"mediapipe": 133, "sim": null, "role": "stable"},
     "canthus_in_L":   {"mediapipe": 362, "sim": null, "role": "stable"},
     "canthus_out_R":  {"mediapipe": 33,  "sim": null, "role": "stable"},
-    "canthus_out_L":  {"mediapipe": 263, "sim": null, "role": "stable"}
+    "canthus_out_L":  {"mediapipe": 263, "sim": null, "role": "stable"},
+
+"brow_R_0": {"mediapipe": 70,  "sim": null, "role": "moving"},
+"brow_R_1": {"mediapipe": 63,  "sim": null, "role": "moving"},
+"brow_R_2": {"mediapipe": 105, "sim": null, "role": "moving"},
+"brow_R_3": {"mediapipe": 66,  "sim": null, "role": "moving"},
+"brow_R_4": {"mediapipe": 107, "sim": null, "role": "moving"},
+"brow_R_5": {"mediapipe": 65, "sim": null, "role": "moving"},
+"brow_R_6": {"mediapipe": 52, "sim": null, "role": "moving"},
+"brow_R_7": {"mediapipe": 53, "sim": null, "role": "moving"},
+
+
+"brow_L_0": {"mediapipe": 336, "sim": null, "role": "moving"},
+"brow_L_1": {"mediapipe": 296, "sim": null, "role": "moving"},
+"brow_L_2": {"mediapipe": 334, "sim": null, "role": "moving"},
+"brow_L_3": {"mediapipe": 293, "sim": null, "role": "moving"},
+"brow_L_4": {"mediapipe": 300, "sim": null, "role": "moving"},
+"brow_L_5": {"mediapipe": 295, "sim": null, "role": "moving"},
+"brow_L_6": {"mediapipe": 285, "sim": null, "role": "moving"},
+"brow_L_7": {"mediapipe": 282, "sim": null, "role": "moving"},
+
+"brow_L_9": {"mediapipe": 283, "sim": null, "role": "moving"}
+
+  
   }
 }

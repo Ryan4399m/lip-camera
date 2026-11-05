@@ -1,0 +1,26 @@
+{
+  "_readme": "One entry per named skin point. 'mediapipe' is the Face Landmarker mesh index; 'sim' is filled automatically by sim_convert.py; set it to {'mesh': 'OrbicularisOris', 'vtx': 1234} (as JSON) to override a pick. R/L are the SUBJECT's right/left. role: lip | jaw | stable. Stable points drive head stabilisation and must not move during speech. Check every mediapipe index with the live view's index overlay (key i) before trusting it.",
+  "points": {
+"brow_R_0": {"mediapipe": 70,  "sim": null, "role": "moving"},
+"brow_R_1": {"mediapipe": 63,  "sim": null, "role": "moving"},
+"brow_R_2": {"mediapipe": 105, "sim": null, "role": "moving"},
+"brow_R_3": {"mediapipe": 66,  "sim": null, "role": "moving"},
+"brow_R_4": {"mediapipe": 107, "sim": null, "role": "moving"},
+"brow_R_5": {"mediapipe": 65, "sim": null, "role": "moving"},
+"brow_R_6": {"mediapipe": 52, "sim": null, "role": "moving"},
+"brow_R_7": {"mediapipe": 53, "sim": null, "role": "moving"},
+
+
+"brow_L_0": {"mediapipe": 336, "sim": null, "role": "moving"},
+"brow_L_1": {"mediapipe": 296, "sim": null, "role": "moving"},
+"brow_L_2": {"mediapipe": 334, "sim": null, "role": "moving"},
+"brow_L_3": {"mediapipe": 293, "sim": null, "role": "moving"},
+"brow_L_4": {"mediapipe": 300, "sim": null, "role": "moving"},
+"brow_L_5": {"mediapipe": 295, "sim": null, "role": "moving"},
+"brow_L_6": {"mediapipe": 285, "sim": null, "role": "moving"},
+"brow_L_7": {"mediapipe": 282, "sim": null, "role": "moving"},
+"brow_L_9": {"mediapipe": 283, "sim": null, "role": "moving"}
+
+  
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "kind": "camera",
+  "time_source": "synthetic",
+  "mediapipe_version": "none",
+  "source_video": "synthetic",
+  "scale_source": "iris (11.7 mm assumed)",
+  "iris_mm_per_px": 0.20000001956255198,
+  "input": "/home/karlo/CMPT201Sandbox/research/lip-camera/_tmp/take_syn.landmarks.npz",
+  "points_file": "/home/karlo/CMPT201Sandbox/research/lip-camera/points.json",
+  "neutral_range": [
+    0,
+    10
+  ],
+  "fit": "2d",
+  "stable_points": [
+    "nasion",
+    "bridge_1",
+    "bridge_2",
+    "bridge_3",
+    "canthus_in_R",
+    "canthus_in_L",
+    "canthus_out_R",
+    "canthus_out_L"
+  ],
+  "mm_per_unit": 0.20000001956255198,
+  "rest_width_mm": 50.000004120437275,
+  "frames": 60,
+  "frames_found": 59,
+  "stab_rms_mm_median": 4.481679597604419e-06,
+  "stab_rms_mm_p95": 6.539214891644642e-06,
+  "note": "*_mm in millimetres; *_rw divided by rest mouth width; z is pseudo-depth for a single frontal camera"
+}

@@ -1,0 +1,74 @@
+{
+  "files": [
+    "/home/karlo/CMPT201Sandbox/research/lip-camera/_tmp/synthetic_pose.py"
+  ],
+  "axes": "-X,Y,-Z",
+  "neutral_frame": 0,
+  "points": {
+    "corner_R": {
+      "mesh": "OrbicularisOris",
+      "vtx": 1164
+    },
+    "corner_L": {
+      "mesh": "OrbicularisOris",
+      "vtx": 12
+    },
+    "upper_outer": {
+      "mesh": "OrbicularisOris",
+      "vtx": 582
+    },
+    "lower_outer": {
+      "mesh": "OrbicularisOris",
+      "vtx": 1734
+    },
+    "upper_inner": {
+      "mesh": "OrbicularisOris",
+      "vtx": 588
+    },
+    "lower_inner": {
+      "mesh": "OrbicularisOris",
+      "vtx": 1740
+    },
+    "chin": {
+      "mesh": "Jaw",
+      "vtx": 0
+    }
+  },
+  "position_frame0": {
+    "corner_R": [
+      -25.0,
+      0.0,
+      0.0
+    ],
+    "corner_L": [
+      25.0,
+      0.0,
+      0.0
+    ],
+    "upper_outer": [
+      0.0,
+      14.0,
+      5.0
+    ],
+    "lower_outer": [
+      -0.0,
+      -14.0,
+      5.0
+    ],
+    "upper_inner": [
+      0.0,
+      9.0,
+      0.0
+    ],
+    "lower_inner": [
+      -0.0,
+      -9.0,
+      0.0
+    ],
+    "chin": [
+      0.0,
+      -45.0,
+      -50.0
+    ]
+  }
+}

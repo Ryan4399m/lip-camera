@@ -1,0 +1,3 @@
+frame,jaw_rot_x_deg,jaw_fit_residual,corner_R_x,corner_R_y,corner_R_z,corner_L_x,corner_L_y,corner_L_z,upper_outer_x,upper_outer_y,upper_outer_z,lower_outer_x,lower_outer_y,lower_outer_z,upper_inner_x,upper_inner_y,upper_inner_z,lower_inner_x,lower_inner_y,lower_inner_z,chin_x,chin_y,chin_z
+0,0.000000,0,-25.000000,0.000000,0.000000,25.000000,0.000000,0.000000,0.000000,14.000000,5.000000,-0.000000,-14.000000,5.000000,0.000000,9.000000,0.000000,-0.000000,-9.000000,0.000000,0.000000,-45.000000,-50.000000
+1,5.000000,1e-14,-25.000000,0.000000,0.000000,25.000000,0.000000,0.000000,0.000000,14.000000,5.000000,-0.000000,-15.000000,5.000000,0.000000,9.000000,0.000000,-0.000000,-10.000000,0.000000,0.000000,-46.647982,-52.255000

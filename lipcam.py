@@ -181,6 +181,75 @@ def draw_indices(img, C, names, spec, stable, whole_face):
             cv2.putText(img, str(k), (int(x) + 2, int(y) - 2), cv2.FONT_HERSHEY_PLAIN,
                         0.7, COL_IDX, 1, cv2.LINE_AA)
 
+def draw_brow_indices(img, C, names, spec):
+    """Display Face Mesh indices in separate regions around each eyebrow."""
+
+    n_mesh = min(len(C), 468)
+
+    # Identify the currently configured eyebrow landmarks.
+    brow_groups = {
+        "brow_R": [
+            spec[n]["mediapipe"]
+            for n in names if n.startswith("brow_R_")
+        ],
+        "brow_L": [
+            spec[n]["mediapipe"]
+            for n in names if n.startswith("brow_L_")
+        ],
+    }
+
+    regions = []
+
+    for indices in brow_groups.values():
+        if not indices:
+            continue
+
+        # Coordinates of the existing eyebrow points.
+        points = C[indices]
+        xs = points[:, 0]
+        ys = -points[:, 1]
+
+        # Expand the region to include nearby mesh landmarks.
+        width = max(xs.max() - xs.min(), 1)
+        height = max(ys.max() - ys.min(), 1)
+
+        pad_x = width * 0.35
+        pad_y = max(height * 2.0, width * 0.25)
+
+        regions.append((
+            xs.min() - pad_x,
+            xs.max() + pad_x,
+            ys.min() - pad_y,
+            ys.max() + pad_y
+        ))
+
+    # Draw indices only inside the eyebrow regions.
+    for k in range(n_mesh):
+        x = C[k, 0]
+        y = -C[k, 1]
+        
+
+        inside = any(
+            x0 <= x <= x1 and y0 <= y <= y1
+            for x0, x1, y0, y1 in regions
+        )
+
+        if inside and k < 400:
+            px, py = int(x), int(y)
+
+            cv2.circle(img, (px, py), 2, COL_IDX, -1, cv2.LINE_AA)
+
+            cv2.putText(
+                img,
+                str(k),
+                (px + 3, py - 3),
+                cv2.FONT_HERSHEY_PLAIN,
+                0.8,
+                COL_IDX,
+                1,
+                cv2.LINE_AA
+            )
+            print(k)
 
 def draw_hud(img, lines):
     y = 24

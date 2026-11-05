@@ -1,0 +1,33 @@
+{
+  "kind": "simulation",
+  "maya_axes": "X,Y,Z",
+  "maya_frames": [
+    0.0,
+    1.0
+  ],
+  "scale_source": "1.0 mm per Maya unit",
+  "input": "/home/karlo/CMPT201Sandbox/research/lip-camera/_tmp/synthetic_pose.sim.csv",
+  "points_file": "/home/karlo/CMPT201Sandbox/research/lip-camera/points.json",
+  "neutral_range": [
+    0,
+    1
+  ],
+  "fit": "none",
+  "stable_points": [
+    "nasion",
+    "bridge_1",
+    "bridge_2",
+    "bridge_3",
+    "canthus_in_R",
+    "canthus_in_L",
+    "canthus_out_R",
+    "canthus_out_L"
+  ],
+  "mm_per_unit": 1.0,
+  "rest_width_mm": 50.0,
+  "frames": 2,
+  "frames_found": 2,
+  "stab_rms_mm_median": null,
+  "stab_rms_mm_p95": null,
+  "note": "*_mm in millimetres; *_rw divided by rest mouth width; z is pseudo-depth for a single frontal camera"
+}
