@@ -166,7 +166,7 @@ def draw_points(img, C, names, spec, stable):
 
 def draw_indices(img, C, names, spec, stable, whole_face):
     """Label mesh indices so points.json can be checked against the real face."""
-    n_mesh = min(len(C), 468)
+    n_mesh = len(C)
     if whole_face:
         box_idx = range(n_mesh)
     else:
@@ -525,8 +525,23 @@ def cmd_track(a):
         ts.append(t)
         if writer is not None:
             if L is not None:
-                draw_points(frame, G.mp_to_canonical(L, W, H), names, spec, stable)
-            cv2.putText(frame, f"{i}  {t:.1f} ms", (12, H - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.6, COL_TEXT, 1)
+                C = G.mp_to_canonical(L, W, H)
+
+                # Draw all face mesh landmark indices
+                draw_indices(frame, C, names, spec, stable, whole_face=True)
+
+                # Draw your selected named landmarks
+                draw_points(frame, C, names, spec, stable)
+
+            cv2.putText(
+                frame,
+                f"{i}  {t:.1f} ms",
+                (12, H - 14),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.6,
+                COL_TEXT,
+                1
+            )
             writer.write(frame)
         i += 1
         if i % 250 == 0:

@@ -43,6 +43,6 @@ for name, idx in brows.items():
 df = pd.DataFrame(output)
 df.loc[~found, df.columns[3:]] = np.nan
 
-df.to_csv("takes/brow_positions.csv", index=False)
+df.to_csv("takes/brow_positionsRef.csv", index=False)
 
 print("Saved takes/brow_positions.csv")
