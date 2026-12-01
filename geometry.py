@@ -23,17 +23,27 @@ REQUIRED = ("corner_R", "corner_L", "upper_outer", "lower_outer",
 IRIS_RINGS = ((469, 470, 471, 472), (474, 475, 476, 477))
 
 
-def mp_to_canonical(L: np.ndarray, width: int, height: int) -> np.ndarray:
+def _per_frame(v, ndim: int) -> np.ndarray:
+    """Scalar stays scalar; a per-frame (T,) array becomes (T, 1, ...) to broadcast
+    against one coordinate of a (T, n, 3) landmark array."""
+    v = np.asarray(v, dtype=np.float64)
+    return v.reshape(v.shape + (1,) * (ndim - 1 - v.ndim)) if v.ndim else v
+
+
+def mp_to_canonical(L: np.ndarray, width, height) -> np.ndarray:
     """MediaPipe normalised landmarks -> canonical pixel units.
 
     MediaPipe gives x right and y down, both normalised by image width/height,
     and z as relative depth (smaller = closer) on roughly the same scale as x.
+    width/height are scalars, or (T,) arrays giving each frame's own image size
+    (screenshots of different sizes) when L is (T, n, 3).
     """
     L = np.asarray(L, dtype=np.float64)
+    w, h = _per_frame(width, L.ndim), _per_frame(height, L.ndim)
     out = np.empty_like(L)
-    out[..., 0] = L[..., 0] * width
-    out[..., 1] = -L[..., 1] * height
-    out[..., 2] = -L[..., 2] * width
+    out[..., 0] = L[..., 0] * w
+    out[..., 1] = -L[..., 1] * h
+    out[..., 2] = -L[..., 2] * w
     return out
 
 
@@ -195,3 +205,55 @@ def frontal_metrics(Q, neutral, names):
         "protrusion_z": lips_z,
     }
     return m, rest_width
+
+
+# ----------------------------------------------------------------------------- target frames
+
+def frontal_rms(D) -> np.ndarray:
+    """Per-frame RMS of the frontal (x, y) displacement over k points.
+    D: (T, k, 2 or 3). Points with NaN are ignored; a frame with none is NaN."""
+    D = np.asarray(D, dtype=np.float64)[..., :2]
+    sq = (D ** 2).sum(-1)
+    ok = np.isfinite(sq)
+    n = ok.sum(-1)
+    total = np.where(ok, sq, 0.0).sum(-1)
+    return np.where(n > 0, np.sqrt(total / np.maximum(n, 1)), np.nan)
+
+
+def auto_target_frame(score, found, search, exclude) -> int:
+    """Frame with the largest score inside [search) and outside [exclude) (the neutral
+    range), among tracked frames with a finite score. Ties go to the earliest frame."""
+    a, b = search
+    n0, n1 = exclude
+    cand = [i for i in range(a, b)
+            if found[i] and not n0 <= i < n1 and np.isfinite(score[i])]
+    if not cand:
+        raise ValueError(f"no tracked frames in {a}:{b} outside the neutral range {n0}:{n1}")
+    return max(cand, key=lambda i: score[i])
+
+
+def nearest_frame(times, t: float) -> int:
+    """Index of the frame whose time is nearest t (NaN times are skipped)."""
+    d = np.abs(np.asarray(times, dtype=np.float64) - t)
+    if not np.isfinite(d).any():
+        raise ValueError("no frame times available")
+    return int(np.nanargmin(d))
+
+
+def window_frames(center: int, k: int, n: int, found=None) -> list:
+    """Frames center-k .. center+k, clipped to 0..n-1, keeping only tracked ones."""
+    if k < 0 or not 0 <= center < n:
+        raise ValueError(f"bad window: centre {center}, half-width {k}, {n} frames")
+    return [i for i in range(max(0, center - k), min(n, center + k + 1))
+            if found is None or found[i]]
+
+
+def average_frames(X, frames) -> np.ndarray:
+    """NaN-ignoring mean of X[frames] over the frame axis; NaN where nothing is finite."""
+    X = np.asarray(X, dtype=np.float64)
+    if len(frames) == 0:
+        return np.full(X.shape[1:], np.nan)
+    sel = X[list(frames)]
+    ok = np.isfinite(sel)
+    cnt = ok.sum(0)
+    return np.where(cnt > 0, np.where(ok, sel, 0.0).sum(0) / np.maximum(cnt, 1), np.nan)

@@ -6,7 +6,8 @@ Camera-side lip and jaw tracking that produces the same measurements as the Maya
 
 ```
 phone/webcam video ──track──────▶ .landmarks.npz ──┐
-                                                   ├─process──▶ .lip.csv + .lip.meta.json
+screenshots ──image─────────────▶ .landmarks.npz ──┤
+                                                   ├─process──▶ .lip.csv + .lip.meta.json ──pose──▶ .pose.json
 pipeline output (dataV22.py) ──sim_convert──▶ .sim.csv ──┘       (same columns for both)
 ```
 
@@ -61,6 +62,89 @@ The loader tries the installed FFmpeg, macOS AVFoundation, and default OpenCV
 backends, so the filename extension is not restricted by this application.
 A format is usable only when one of those backends has a decoder for its
 container and codec; an unsupported codec produces an explicit decode error.
+
+## Still images (screenshots)
+
+To turn video screenshots into target lip poses, give one rest image and one or
+more target images:
+
+```bash
+python lipcam.py image rest.png m.png s.png --output takes/ms --labels rest,m,s --overlay
+python lipcam.py process takes/ms.landmarks.npz
+python lipcam.py pose takes/ms.lip.csv
+```
+
+- `image` runs the Face Landmarker in IMAGE mode (one face) on each file and writes
+  `<output>.landmarks.npz` in the same format as `track`. Frame 0 is the rest image;
+  `t_ms` is empty. Images are read through `np.fromfile`, so paths with spaces or
+  non-ASCII characters work on Windows.
+- The npz also stores each image's own `frame_width`/`frame_height`, the `labels`
+  (default `rest`, `target1`, `target2`, ...) and `kind = "images"`. `process` converts
+  each frame with its own size, so crops and screenshots of different sizes line up,
+  and stabilisation removes the remaining scale and position differences.
+  `stab_scale` therefore also reflects a change of screenshot resolution, not only of
+  face size; keep screenshots at the same resolution where you can.
+- If the rest image has no face, `image` stops. A target without a face is recorded
+  with `found=False` and a warning. A warning is also printed when a target's aspect
+  ratio differs from the rest image's by more than 2%.
+- `--overlay` writes `<output>.<label>.overlay.png` with the named points labelled.
+  Check these before trusting the numbers.
+- For image input, `process` defaults to `--neutral 0:1` (the rest image), and carries
+  `labels` and `input_kind` into `.lip.meta.json`.
+
+## Target poses: `pose`
+
+`pose` turns a `.lip.csv` (and the `.lip.meta.json` beside it) into `<name>.pose.json`,
+the file the model-side script reads. It runs the same way on camera and simulation
+output, so a generated target can be checked with the same ruler.
+
+```bash
+python lipcam.py pose takes/ms.lip.csv                                 # images: one target per non-rest image
+python lipcam.py pose takes/take.lip.csv --target-frame 412 --window 2 # video: frame 412, averaged +/-2 frames
+python lipcam.py pose takes/take.lip.csv --target-ms 3450
+python lipcam.py pose takes/take.lip.csv --auto --search 300:600       # largest RMS frontal lip displacement
+python lipcam.py pose dataV22.sim.lip.csv                              # simulation: last frame
+```
+
+- **Images:** one target per non-neutral frame, labelled from `image --labels`.
+- **Video:** choose the frame with `--target-frame`, the nearest frame to `--target-ms`,
+  or `--auto`: the tracked frame with the largest RMS frontal (x, y) displacement of the
+  lip points, inside `--search a:b` and outside the neutral range. `--window K` averages
+  ±K tracked frames (default 0).
+- **Simulation:** the last frame, unless `--target-frame` is given.
+- `--label` names a single target.
+
+```json
+{
+  "schema": "lipcam-pose/1",
+  "kind": "camera | simulation",
+  "source": "<input path>",
+  "neutral_range": [0, 1],
+  "rest_width_mm": 0.0,
+  "scale_source": "...",
+  "point_names": ["corner_R", "..."],
+  "targets": [
+    {
+      "label": "m",
+      "frames": [1],
+      "t_ms": null,
+      "metrics_mm": {"width": 0, "aperture_in": 0, "aperture_out": 0, "jaw_dx": 0, "jaw_dy": 0, "jaw_dz": 0, "protrusion_z": 0},
+      "metrics_rw": {"...same keys, divided by rest width...": 0},
+      "jaw_rot_x_deg": null,
+      "points_rw": {"corner_R": [0.0, 0.0, 0.0]},
+      "quality": {"found": true, "stab_rms_mm": null, "stab_scale": null, "warnings": []}
+    }
+  ],
+  "notes": "points_rw = displacement from neutral / rest mouth width, canonical axes (x viewer's right, y up, z toward camera); z from a single frontal camera is unreliable"
+}
+```
+
+- `metrics_*` are the same quantities as the `.lip.csv` columns (absolute width and
+  apertures, chin displacement), averaged over `frames`.
+- `point_names` and `points_rw` cover every non-stable point that has data
+  (the simulation has no `inner_corner_*`). Missing values are `null`.
+- `quality.warnings` flags `stab_rms_mm > 0.5`, `stab_scale` outside 0.9–1.1, a
+  negative aperture, and targets without a face.
 
 ## Capture protocol for real data
 

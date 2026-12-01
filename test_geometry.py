@@ -310,6 +310,127 @@ def test_sim_convert_on_pipeline_format(tmp_path=None):
     assert np.allclose(out("aperture_in_mm"), [18, 19], atol=1e-6)
 
 
+# ----------------------------------------------------------------------------- stills and pose
+
+def test_mp_to_canonical_per_frame_sizes():
+    L = RNG.uniform(0, 1, size=(3, 5, 3))
+    W, H = np.array([1920, 1080, 640]), np.array([1080, 1080, 480])
+    C = G.mp_to_canonical(L, W, H)
+    for i in range(3):
+        assert np.allclose(C[i], G.mp_to_canonical(L[i], int(W[i]), int(H[i])))
+    assert np.allclose(G.mp_to_canonical(L, 100, 50), G.mp_to_canonical(L, np.full(3, 100), np.full(3, 50)))
+
+
+def test_target_frame_selection():
+    found = np.ones(10, bool)
+    score = np.array([9.0, 0, 1, 5, 2, 5, 3, np.nan, 8, 0])
+    assert G.auto_target_frame(score, found, (0, 10), (0, 1)) == 8      # frame 0 is neutral, 7 is NaN
+    assert G.auto_target_frame(score, found, (1, 8), (0, 1)) == 3       # tie 3/5 -> earliest
+    found[8] = False
+    assert G.auto_target_frame(score, found, (0, 10), (0, 1)) == 3
+    with pytest.raises(ValueError):
+        G.auto_target_frame(score, found, (0, 1), (0, 1))
+    t = np.array([0.0, 4.2, 8.3, np.nan, 16.7])
+    assert G.nearest_frame(t, 9.0) == 2 and G.nearest_frame(t, 100) == 4
+    assert G.window_frames(1, 2, 5) == [0, 1, 2, 3]
+    assert G.window_frames(4, 1, 5, found=[1, 1, 1, 0, 1]) == [4]
+    D = np.zeros((2, 2, 3))
+    D[1] = [[3, 4, 100], [0, 0, 100]]                                   # z must be ignored
+    assert np.allclose(G.frontal_rms(D), [0, np.sqrt(12.5)])
+
+
+def test_average_frames_ignores_nan():
+    X = np.array([[1.0, np.nan], [3.0, np.nan], [5.0, 2.0]])
+    assert np.allclose(G.average_frames(X, [0, 1]), [2.0, np.nan], equal_nan=True)
+    assert np.allclose(G.average_frames(X, [0, 1, 2]), [3.0, 2.0])
+    assert np.isnan(G.average_frames(X, [])).all()
+
+
+def fake_images_npz(path, mm_per_px=0.2):
+    """Rest screenshot 1920x1080; target screenshot is a 1080x1080 crop (x from 420) of a
+    frame where the lips moved (synthetic frame 30: width +4, aperture +5, jaw -6 mm)."""
+    N, X, k = synthetic_sequence()
+    P = [N, X[30]]
+    sizes = [(1920, 1080, 0), (1080, 1080, 420)]
+    L = RNG.uniform(0.3, 0.7, size=(2, 478, 3))
+    for f, (W, H, x0) in enumerate(sizes):
+        px = P[f] / mm_per_px + np.array([1920 / 2 - x0, -1080 / 3, 0])
+        for j, n in enumerate(NAMES):
+            mi = SPEC[n]["mediapipe"]
+            L[f, mi] = px[j, 0] / W, -px[j, 1] / H, -px[j, 2] / W
+        r = G.IRIS_DIAMETER_MM / 2 / mm_per_px
+        for ring, j in zip(G.IRIS_RINGS, (NAMES.index("canthus_in_R"), NAMES.index("canthus_in_L"))):
+            for q, deg in zip(ring, (0, 90, 180, 270)):
+                L[f, q, 0] = (px[j, 0] + r * np.cos(np.radians(deg))) / W
+                L[f, q, 1] = -(px[j, 1] + r * np.sin(np.radians(deg))) / H
+    np.savez_compressed(path, landmarks=L.astype(np.float32), found=np.ones(2, bool), t_ms=np.full(2, np.nan),
+                        width=1920, height=1080, fps=np.nan, time_source="none (still images)", source="syn",
+                        mediapipe_version="none", frame_width=np.array([1920, 1080]),
+                        frame_height=np.array([1080, 1080]), labels=np.array(["rest", "m"]), kind="images")
+
+
+def run(*args):
+    return subprocess.run([sys.executable, str(HERE / "lipcam.py"), *map(str, args)],
+                          check=True, capture_output=True, text=True).stdout
+
+
+def test_images_process_and_pose(tmp_path):
+    fake_images_npz(tmp_path / "stills.landmarks.npz")
+    run("process", tmp_path / "stills.landmarks.npz")                  # neutral defaults to 0:1 for images
+    meta = json.loads((tmp_path / "stills.lip.meta.json").read_text())
+    assert meta["input_kind"] == "images" and meta["labels"] == ["rest", "m"]
+    assert meta["neutral_range"] == [0, 1]
+    col = read_csv(tmp_path / "stills.lip.csv")
+    assert abs(col("width_mm")[1] - 54.0) < 0.05                        # crop removed by per-frame size
+    assert abs(col("stab_scale")[1] - 1.0) < 1e-3
+    out = run("pose", tmp_path / "stills.lip.csv")
+    assert "m: frames [1]" in out
+    pose = json.loads((tmp_path / "stills.pose.json").read_text())
+    assert pose["schema"] == "lipcam-pose/1" and pose["kind"] == "camera"
+    assert [t["label"] for t in pose["targets"]] == ["m"]
+    t = pose["targets"][0]
+    assert t["frames"] == [1] and t["t_ms"] is None and t["quality"]["found"]
+    assert abs(t["metrics_rw"]["jaw_dy"] - (-6 / 50)) < 2e-3
+    assert abs(t["points_rw"]["corner_L"][0] - 2 / 50) < 2e-3
+    assert set(t["points_rw"]) == {n for n in NAMES if SPEC[n]["role"] != "stable"}
+    assert set(t["metrics_mm"]) == set(lipcam.METRICS) == set(t["metrics_rw"])
+    assert t["quality"]["warnings"] == []
+
+
+def test_pose_video_target_selection(tmp_path):
+    k = fake_npz(tmp_path / "take.landmarks.npz")
+    run("process", tmp_path / "take.landmarks.npz", "--neutral", "0:10")
+    with pytest.raises(subprocess.CalledProcessError):
+        run("pose", tmp_path / "take.lip.csv")                          # video needs a target choice
+    run("pose", tmp_path / "take.lip.csv", "--auto", "--search", "0:30")
+    t = json.loads((tmp_path / "take.pose.json").read_text())["targets"][0]
+    assert 25 <= t["frames"][0] <= 29                                   # ramp ends at 25, then holds
+    run("pose", tmp_path / "take.lip.csv", "--target-ms", 20 * 1000 / 240 + 1, "--window", 2, "--label", "x")
+    t = json.loads((tmp_path / "take.pose.json").read_text())["targets"][0]
+    assert t["label"] == "x" and t["frames"] == [18, 19, 20, 21, 22]
+    assert abs(t["metrics_mm"]["jaw_dy"] - (-6 * k[18:23].mean())) < 0.1
+    run("pose", tmp_path / "take.lip.csv", "--target-frame", 40, "--window", 1)
+    t = json.loads((tmp_path / "take.pose.json").read_text())["targets"][0]
+    assert t["frames"] == [39, 41] and not t["quality"]["found"]          # frame 40 has no face
+
+
+def test_pose_simulation_defaults_to_last_frame(tmp_path):
+    test_process_maya_end_to_end(tmp_path)
+    run("pose", tmp_path / "sim_syn.lip.csv")
+    pose = json.loads((tmp_path / "sim_syn.pose.json").read_text())
+    assert pose["kind"] == "simulation" and pose["targets"][0]["frames"] == [59]
+    assert abs(pose["targets"][0]["metrics_rw"]["width"] - 54 / 50) < 1e-4
+
+
+def test_image_rejects_rest_without_face(tmp_path):
+    blank = tmp_path / "rest image ü.png"
+    lipcam.write_image(blank, np.full((240, 320, 3), 128, np.uint8))
+    lipcam.write_image(tmp_path / "t.png", np.full((240, 320, 3), 128, np.uint8))
+    r = subprocess.run([sys.executable, str(HERE / "lipcam.py"), "image", str(blank), str(tmp_path / "t.png"),
+                        "--output", str(tmp_path / "x")], capture_output=True, text=True)
+    assert r.returncode != 0 and "no face found in the rest image" in r.stderr
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

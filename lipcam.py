@@ -3,8 +3,10 @@
 
     live     webcam preview with lip overlay; record raw video; capture neutral; ruler calibration
     track    MediaPipe Face Landmarker on a recorded video -> <name>.landmarks.npz (all 478 points)
+    image    Face Landmarker on still images (rest + targets) -> <name>.landmarks.npz
     calib    click two ruler marks on a video frame -> <name>.calib.json (mm per pixel)
     process  .npz (camera) or .sim.csv (sim_convert.py) -> stabilised trajectories + metrics CSV
+    pose     .lip.csv -> <name>.pose.json: target pose(s) as change from rest / rest mouth width
 
 Measurements always come from recorded video tracked offline. `live` is for framing,
 lighting, checking the point mapping, and quick demos.
@@ -125,9 +127,10 @@ def parse_range(text, n):
 
 class Tracker:
     """MediaPipe Face Landmarker in VIDEO mode (uses temporal tracking between frames;
-    timestamps must strictly increase, in integer milliseconds)."""
+    timestamps must strictly increase, in integer milliseconds). With image=True it runs
+    in IMAGE mode instead: every call to detect() is independent."""
 
-    def __init__(self, model_path):
+    def __init__(self, model_path, image=False):
         model_path = Path(model_path)
         if not model_path.exists():
             sys.exit(f"Model file not found: {model_path}\n"
@@ -138,20 +141,30 @@ class Tracker:
         self.version = getattr(mp, "__version__", "unknown")
         opts = vision.FaceLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=str(model_path)),
-            running_mode=vision.RunningMode.VIDEO,
+            running_mode=vision.RunningMode.IMAGE if image else vision.RunningMode.VIDEO,
             num_faces=1,
         )
         self.lm = vision.FaceLandmarker.create_from_options(opts)
         self.last_ts = -1
 
-    def __call__(self, frame_bgr, t_ms):
-        ts = max(int(round(t_ms)), self.last_ts + 1)
-        self.last_ts = ts
-        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-        res = self.lm.detect_for_video(self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=rgb), ts)
+    def _image(self, frame_bgr):
+        rgb = np.ascontiguousarray(cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB))
+        return self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=rgb)
+
+    @staticmethod
+    def _landmarks(res):
         if not res.face_landmarks:
             return None
         return np.array([(p.x, p.y, p.z) for p in res.face_landmarks[0]], dtype=np.float64)
+
+    def __call__(self, frame_bgr, t_ms):
+        ts = max(int(round(t_ms)), self.last_ts + 1)
+        self.last_ts = ts
+        return self._landmarks(self.lm.detect_for_video(self._image(frame_bgr), ts))
+
+    def detect(self, frame_bgr):
+        """One still image (IMAGE mode only)."""
+        return self._landmarks(self.lm.detect(self._image(frame_bgr)))
 
 
 def to_px(p):
@@ -480,6 +493,90 @@ def cmd_track(a):
         print(f"wrote {sibling(base, '.overlay.mp4')}")
 
 
+# ----------------------------------------------------------------------------- image
+
+def read_image(path: Path):
+    """Read via numpy so Windows paths with spaces or non-ASCII characters work."""
+    img = cv2.imdecode(np.fromfile(str(path), np.uint8), cv2.IMREAD_COLOR)
+    if img is None or not img.size:
+        sys.exit(f"could not decode image: {path}")
+    return img
+
+
+def write_image(path: Path, img):
+    ok, buf = cv2.imencode(path.suffix or ".png", img)
+    if not ok:
+        sys.exit(f"could not encode image: {path}")
+    buf.tofile(str(path))
+
+
+def image_labels(text, n):
+    labels = ["rest"] + [f"target{i}" for i in range(1, n)]
+    if text:
+        labels = [s.strip() for s in text.split(",")]
+        if len(labels) != n:
+            sys.exit(f"--labels has {len(labels)} entries for {n} images (rest first)")
+    if len(set(labels)) != n or not all(labels):
+        sys.exit(f"--labels must be non-empty and distinct: {labels}")
+    return labels
+
+
+def draw_labels(img, C, names, spec, stable):
+    draw_points(img, C, names, spec, stable)
+    for i, n in enumerate(names):
+        if i in stable or spec[n].get("mediapipe") is None:
+            continue
+        x, y = to_px(C[spec[n]["mediapipe"]])
+        cv2.putText(img, n, (x + 4, y - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.4, COL_TEXT, 1, cv2.LINE_AA)
+
+
+def cmd_image(a):
+    paths = [require_file(Path(p), "image") for p in [a.rest] + a.targets]
+    labels = image_labels(a.labels, len(paths))
+    base = base_of(Path(a.output))
+    base.parent.mkdir(parents=True, exist_ok=True)
+    names, spec, stable = load_points(a.points)
+    tracker = Tracker(a.model, image=True)
+
+    Ls, Ws, Hs = [], [], []
+    for path, label in zip(paths, labels):
+        img = read_image(path)
+        H, W = img.shape[:2]
+        L = tracker.detect(img)
+        print(f"{label}: {path.name} {W}x{H}, {'face found' if L is not None else 'NO FACE'}")
+        if L is None:
+            if label == labels[0]:
+                sys.exit(f"no face found in the rest image: {path}")
+            print(f"warning: no face found in {label} ({path}); it is recorded with found=False")
+        elif Ls and abs((W / H) / (Ws[0] / Hs[0]) - 1) > 0.02:
+            print(f"warning: {label} aspect ratio {W / H:.3f} differs from rest {Ws[0] / Hs[0]:.3f} by more "
+                  "than 2%; check that it shows the same view (crops are fine, stretches are not)")
+        Ls.append(L)
+        Ws.append(W)
+        Hs.append(H)
+        if a.overlay:
+            vis = img.copy()
+            if L is not None:
+                draw_labels(vis, G.mp_to_canonical(L, W, H), names, spec, stable)
+            else:
+                draw_hud(vis, [("no face found", COL_WARN)])
+            ov = sibling(base, f".{label}.overlay.png")
+            write_image(ov, vis)
+            print(f"wrote {ov}")
+
+    n_lm = Ls[0].shape[0]
+    found = np.array([L is not None for L in Ls])
+    lm = np.stack([L if L is not None else np.full((n_lm, 3), np.nan) for L in Ls]).astype(np.float32)
+    out = sibling(base, ".landmarks.npz")
+    np.savez_compressed(out, landmarks=lm, found=found, t_ms=np.full(len(Ls), np.nan),
+                        width=Ws[0], height=Hs[0], fps=np.nan, time_source="none (still images)",
+                        source=str(paths[0]), sources=np.array([str(p) for p in paths]),
+                        mediapipe_version=tracker.version,
+                        frame_width=np.array(Ws), frame_height=np.array(Hs),
+                        labels=np.array(labels), kind="images")
+    print(f"wrote {out}: {found.sum()}/{len(found)} images with a face (frame 0 = {labels[0]})")
+
+
 # ----------------------------------------------------------------------------- calib
 
 def cmd_calib(a):
@@ -515,11 +612,17 @@ def parse_axes(text):
 def load_camera(a, inp, names, spec):
     d = np.load(inp)
     found = d["found"].astype(bool)
-    C = G.mp_to_canonical(d["landmarks"], int(d["width"]), int(d["height"]))
+    if "frame_width" in d.files and "frame_height" in d.files:       # stills: each frame has its own size
+        C = G.mp_to_canonical(d["landmarks"], d["frame_width"], d["frame_height"])
+    else:
+        C = G.mp_to_canonical(d["landmarks"], int(d["width"]), int(d["height"]))
     P = C[:, [spec[n]["mediapipe"] for n in names], :]
-    a0, a1 = parse_range(a.neutral, len(P))
-    meta = {"kind": "camera", "time_source": str(d["time_source"]),
+    input_kind = str(d["kind"]) if "kind" in d.files else "video"
+    a0, a1 = parse_range(a.neutral or ("0:1" if input_kind == "images" else "0:10"), len(P))
+    meta = {"kind": "camera", "input_kind": input_kind, "time_source": str(d["time_source"]),
             "mediapipe_version": str(d["mediapipe_version"]), "source_video": str(d["source"])}
+    if "labels" in d.files:
+        meta["labels"] = [str(x) for x in d["labels"]]
 
     iris = []
     if C.shape[1] >= 478:
@@ -562,9 +665,10 @@ def load_maya(a, inp, names, stable):
         sys.exit(f"{inp} has no data for {missing}; check the sim_convert picks or set their 'sim' entry in points.json")
     cols = [names.index(n) for n in need]
     found = np.isfinite(P[:, cols]).all(axis=(1, 2))
-    a0, a1 = parse_range(a.neutral, len(P))
+    a0, a1 = parse_range(a.neutral or "0:10", len(P))
     frames = np.array([float(r["frame"]) for r in rows])
-    meta = {"kind": "simulation", "maya_axes": a.maya_axes, "maya_frames": [frames[0], frames[-1]],
+    meta = {"kind": "simulation", "input_kind": "simulation",
+            "maya_axes": a.maya_axes, "maya_frames": [frames[0], frames[-1]],
             "scale_source": f"{a.maya_mm_per_unit} mm per Maya unit"}
     return P, found, np.full(len(P), np.nan), (a0, a1), a.maya_mm_per_unit, meta
 
@@ -614,7 +718,8 @@ def cmd_process(a):
 
     meta.update(input=str(inp), points_file=str(a.points), neutral_range=[a0, a1],
                 fit="none" if a.no_stabilise else ("2d" if planar else "3d"),
-                stable_points=[names[i] for i in stable], mm_per_unit=mm, rest_width_mm=rest,
+                stable_points=[names[i] for i in stable],
+                point_roles={n: spec[n]["role"] for n in names}, mm_per_unit=mm, rest_width_mm=rest,
                 frames=int(len(Q)), frames_found=int(found.sum()),
                 stab_rms_mm_median=None if a.no_stabilise else float(np.nanmedian(rms)),
                 stab_rms_mm_p95=None if a.no_stabilise else float(np.nanpercentile(rms, 95)),
@@ -629,6 +734,172 @@ def cmd_process(a):
               f"95th pct {meta['stab_rms_mm_p95']:.3f} mm")
         if meta["stab_rms_mm_p95"] > 0.5:
             print("  warning: residual above 0.5 mm in >5% of frames; check head motion and the stable set")
+
+
+# ----------------------------------------------------------------------------- pose
+
+POSE_SCHEMA = "lipcam-pose/1"
+POSE_NOTES = ("points_rw = displacement from neutral / rest mouth width, canonical axes "
+              "(x viewer's right, y up, z toward camera); z from a single frontal camera is unreliable")
+
+
+def read_lip_csv(path: Path):
+    with open(path, newline="") as f:
+        r = csv.reader(f)
+        header = next(r, None)
+        rows = list(r)
+    if not header or not rows:
+        sys.exit(f"{path} is empty")
+    cols = {}
+    for j, h in enumerate(header):
+        cols[h] = np.array([float(row[j]) if j < len(row) and row[j] != "" else np.nan for row in rows])
+    return header, cols
+
+
+def jnum(v, nd=6):
+    v = float(v)
+    return round(v, nd) if np.isfinite(v) else None
+
+
+def lip_base(inp: Path) -> Path:
+    return inp.with_name(inp.name[: -len(".lip.csv")]) if inp.name.endswith(".lip.csv") else inp.with_suffix("")
+
+
+def pose_target(cols, frames, requested, found, moving, rest, label):
+    """One target entry of pose.json, averaged over `frames` (tracked frames of `requested`)."""
+    T = len(found)
+    col = lambda c: cols.get(c, np.full(T, np.nan))
+    avg = lambda c: float(G.average_frames(col(c), frames))
+    mm = {k: jnum(avg(f"{k}_mm")) for k in METRICS}
+    rw = {k: jnum(avg(f"{k}_mm") / rest) for k in METRICS}
+    pts = {}
+    for n in moving:
+        d = np.array([avg(f"d_{n}_{c}_mm") for c in "xyz"]) / rest
+        if np.isfinite(d).all():
+            pts[n] = [round(float(x), 6) for x in d]
+    t = G.average_frames(col("t_ms"), frames)
+    rms, sc = avg("stab_rms_mm"), avg("stab_scale")
+    q_found = bool(len(frames)) and all(found[i] for i in requested)
+    warn = []
+    if not q_found:
+        warn.append("no face found" if len(requested) == 1 else
+                    f"face found in {len(frames)}/{len(requested)} frames of the window")
+    if np.isfinite(rms) and rms > 0.5:
+        warn.append(f"stabilisation residual {rms:.2f} mm > 0.5 mm")
+    if np.isfinite(sc) and not 0.9 <= sc <= 1.1:
+        warn.append(f"stabilisation scale {sc:.3f} outside 0.9-1.1 (face size or screenshot resolution changed)")
+    for k in ("aperture_in", "aperture_out"):
+        if mm[k] is not None and mm[k] < 0:
+            warn.append(f"{k} is negative ({mm[k]:.2f} mm): lip points crossed, likely tracker error")
+    return {
+        "label": label,
+        "frames": [int(i) for i in frames],
+        "t_ms": jnum(t, 3),
+        "metrics_mm": mm,
+        "metrics_rw": rw,
+        "jaw_rot_x_deg": jnum(avg("jaw_rot_x_deg")) if "jaw_rot_x_deg" in cols else None,
+        "points_rw": pts,
+        "quality": {"found": q_found, "stab_rms_mm": jnum(rms), "stab_scale": jnum(sc), "warnings": warn},
+    }
+
+
+def cmd_pose(a):
+    inp = require_file(Path(a.input), "lip csv")
+    base = lip_base(inp)
+    meta_path = sibling(base, ".lip.meta.json")
+    if not meta_path.exists():
+        sys.exit(f"{meta_path} not found; run `lipcam.py process` first")
+    meta = json.loads(meta_path.read_text())
+    header, cols = read_lip_csv(inp)
+    T = len(cols["frame"])
+    found = cols["found"] == 1
+    n0, n1 = meta["neutral_range"]
+    rest = float(meta["rest_width_mm"])
+    kind = meta.get("kind", "camera")
+    input_kind = meta.get("input_kind", "simulation" if kind == "simulation" else "video")
+    # non-stable points with data (e.g. the sim has no inner_corner_*), in CSV order
+    moving = [h[2:-5] for h in header if h.startswith("d_") and h.endswith("_x_mm")
+              and np.isfinite(cols[h]).any()]
+    roles = meta.get("point_roles")
+    if roles is None:
+        _, spec, _ = load_points(a.points)
+        roles = {n: spec[n]["role"] for n in spec}
+    if a.search and not a.auto:
+        sys.exit("--search only applies with --auto")
+    if a.window < 0:
+        sys.exit("--window must be >= 0")
+
+    def explicit_center():
+        if a.target_frame is not None:
+            if not 0 <= a.target_frame < T:
+                sys.exit(f"--target-frame {a.target_frame} is outside 0:{T}")
+            return a.target_frame
+        if a.target_ms is not None:
+            try:
+                return G.nearest_frame(cols["t_ms"], a.target_ms)
+            except ValueError:
+                sys.exit("--target-ms: this input has no frame times")
+        if a.auto:
+            lip = [n for n in moving if roles.get(n) in ("lip", "contour")]
+            if not lip:
+                sys.exit("--auto: no lip points in this file")
+            D =np.stack([np.stack([cols[f"d_{n}_{c}_mm"] for c in "xy"], -1) for n in lip], 1)
+            search = parse_range(a.search, T) if a.search else (0, T)
+            try:
+                return G.auto_target_frame(G.frontal_rms(D), found, search, (n0, n1))
+            except ValueError as e:
+                sys.exit(f"--auto: {e}")
+        return None
+
+    center = explicit_center()
+    if center is not None:
+        targets = [(center, a.label or (f"frame{center}" if input_kind != "simulation" else "target"))]
+    elif input_kind == "images":
+        labels = meta.get("labels") or [f"frame{i}" for i in range(T)]
+        targets = [(i, labels[i]) for i in range(T) if not n0 <= i < n1]
+        if a.label and len(targets) == 1:
+            targets = [(targets[0][0], a.label)]
+        elif a.label:
+            sys.exit("--label needs a single target; image labels come from `image --labels`")
+    elif input_kind == "simulation":
+        targets = [(T - 1, a.label or "target")]
+    else:
+        sys.exit("video input: choose the target with --target-frame F, --target-ms T or --auto")
+    if not targets:
+        sys.exit("no target frames outside the neutral range")
+
+    out_targets = []
+    for c, label in targets:
+        k = 0 if input_kind == "images" else a.window
+        requested = G.window_frames(c, k, T)
+        frames = [i for i in requested if found[i]]
+        if n0 <= c < n1:
+            print(f"warning: target frame {c} is inside the neutral range {n0}:{n1}")
+        out_targets.append(pose_target(cols, frames, requested, found, moving, rest, label))
+
+    rec = {
+        "schema": POSE_SCHEMA,
+        "kind": kind,
+        "source": str(inp),
+        "neutral_range": [int(n0), int(n1)],
+        "rest_width_mm": jnum(rest),
+        "scale_source": meta.get("scale_source"),
+        "point_names": moving,
+        "targets": out_targets,
+        "notes": POSE_NOTES,
+    }
+    out = sibling(base, ".pose.json")
+    out.write_text(json.dumps(rec, indent=2))
+    print(f"wrote {out}")
+    print(f"  {kind} ({input_kind}), neutral {n0}:{n1}, rest width {rest:.2f} mm, scale {rec['scale_source']}")
+    for t in out_targets:
+        m = t["metrics_rw"]
+        f = lambda v: "  n/a" if v is None else f"{v:+.3f}"
+        jaw = "" if t["jaw_rot_x_deg"] is None else f"  jaw {t['jaw_rot_x_deg']:+.2f} deg"
+        print(f"  {t['label']}: frames {t['frames']}  width {f(m['width'])}  ap_in {f(m['aperture_in'])}  "
+              f"ap_out {f(m['aperture_out'])}  jaw_dy {f(m['jaw_dy'])} (rw){jaw}  points {len(t['points_rw'])}")
+        for w in t["quality"]["warnings"]:
+            print(f"    warning: {w}")
 
 
 # ----------------------------------------------------------------------------- CLI
@@ -658,6 +929,15 @@ def main():
                    help="also write <output>.overlay.mp4 with mapped points for checking")
     s.set_defaults(fn=cmd_track)
 
+    s = sub.add_parser("image", help="still images (rest first, then targets) -> .landmarks.npz")
+    s.add_argument("rest", help="image of the rest pose; becomes frame 0")
+    s.add_argument("targets", nargs="+", help="one or more target-pose images")
+    s.add_argument("--output", required=True, help="output basename or .landmarks.npz path, e.g. takes/name")
+    s.add_argument("--labels", help="comma-separated labels, rest first (default rest,target1,target2,...)")
+    s.add_argument("--overlay", action="store_true",
+                   help="also write <output>.<label>.overlay.png with the named points labelled")
+    s.set_defaults(fn=cmd_image)
+
     s = sub.add_parser("calib", help="ruler calibration on one video frame -> .calib.json")
     s.add_argument("video")
     s.add_argument("--ruler-mm", type=float, required=True)
@@ -666,7 +946,8 @@ def main():
 
     s = sub.add_parser("process", help=".landmarks.npz or Maya .csv -> .lip.csv + .lip.meta.json")
     s.add_argument("input")
-    s.add_argument("--neutral", default="0:10", help="frame index range a:b averaged as the neutral pose")
+    s.add_argument("--neutral", default=None,
+                   help="frame index range a:b averaged as the neutral pose (default 0:10; 0:1 for `image` input)")
     s.add_argument("--scale", default="auto", help="auto | iris | <mm_per_px> | path/to.calib.json (camera only)")
     s.add_argument("--fit", choices=["auto", "2d", "3d"], default="auto",
                    help="head-stabilisation fit; auto = 2d for camera, 3d for simulation")
@@ -674,6 +955,18 @@ def main():
     s.add_argument("--maya-axes", default="X,Y,Z", help="Maya axes -> canonical (x right, y up, z toward camera)")
     s.add_argument("--maya-mm-per-unit", type=float, default=0.962)
     s.set_defaults(fn=cmd_process)
+
+    s = sub.add_parser("pose", help=".lip.csv (+ .lip.meta.json) -> .pose.json target pose(s)")
+    s.add_argument("input", help="a .lip.csv written by `process`")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--target-frame", type=int, help="target frame index")
+    g.add_argument("--target-ms", type=float, help="target time; the nearest frame is used")
+    g.add_argument("--auto", action="store_true",
+                   help="frame with the largest RMS frontal lip displacement, outside the neutral range")
+    s.add_argument("--search", help="frame range a:b searched by --auto (default: all)")
+    s.add_argument("--window", type=int, default=0, help="average target +/- K frames (video/simulation)")
+    s.add_argument("--label", help="label for a single target")
+    s.set_defaults(fn=cmd_pose)
 
     a = p.parse_args()
     a.fn(a)
