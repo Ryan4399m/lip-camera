@@ -17,7 +17,9 @@ import geometry as G
 import lipcam
 
 HERE = Path(__file__).resolve().parent
-SPEC = json.loads((HERE / "points.json").read_text())["points"]
+DOC = json.loads((HERE / "points.json").read_text())
+SPEC = DOC["points"]
+CONTOUR_NAMES = [n for n, _, _ in G.contour_names(DOC["contours"], DOC["contour_samples"])]
 NAMES = list(SPEC)
 STABLE = [i for i, n in enumerate(NAMES) if SPEC[n]["role"] == "stable"]
 RNG = np.random.default_rng(0)
@@ -178,15 +180,37 @@ def test_stabilise_recovers_lip_motion_under_head_motion():
         assert np.allclose(m["jaw_dy"] / s0, -6 * k, atol=1e-6)
 
 
+def with_rings(N, X, k):
+    """Add the contour ring landmarks to a synthetic sequence: each ring runs from its corner
+    to its midline point (x linear, y and z quadratic in ring position), and the interior of
+    both lower rings moves down with the lower lip (-5 k mm). Returns (mediapipe ids, (T, m, 3))."""
+    pos = {SPEC[n]["mediapipe"]: j for j, n in enumerate(NAMES)}
+    ids, tracks = [SPEC[n]["mediapipe"] for n in NAMES], [X]
+    for curve, ring in DOC["contours"].items():
+        mid = len(ring) // 2
+        for i, r in enumerate(ring):
+            if r in ids:
+                continue
+            t = (i - mid) / mid
+            c, e = N[pos[ring[mid]]], N[pos[ring[0 if t < 0 else -1]]]
+            p0 = c + (e - c) * np.array([abs(t), t * t, t * t])
+            tr = np.repeat(p0[None, None], len(X), axis=0)
+            if curve.startswith("lower"):
+                tr[:, 0, 1] -= 5 * k
+            ids.append(r)
+            tracks.append(tr)
+    return ids, np.concatenate(tracks, axis=1)
+
+
 def fake_npz(path, mm_per_px=0.2, W=1920, H=1080):
     """Write a .landmarks.npz as `track` would, from the synthetic sequence."""
     N, X, k = synthetic_sequence()
+    ids, X = with_rings(N, X, k)
     P = head_motion(X, planar=True)
     T = len(P)
     L = RNG.uniform(0.3, 0.7, size=(T, 478, 3))
     px = P / mm_per_px + np.array([W / 2, -H / 3, 0])         # to canonical px, face placed in image
-    for j, n in enumerate(NAMES):
-        mi = SPEC[n]["mediapipe"]
+    for j, mi in enumerate(ids):
         L[:, mi, 0] = px[:, j, 0] / W
         L[:, mi, 1] = -px[:, j, 1] / H
         L[:, mi, 2] = -px[:, j, 2] / W
@@ -308,6 +332,15 @@ def test_sim_convert_on_pipeline_format(tmp_path=None):
                     "--neutral", "0:1", "--no-stabilise", "--maya-mm-per-unit", "1"], check=True)
     out = read_csv(tmp / "synthetic_pose.sim.lip.csv")
     assert np.allclose(out("aperture_in_mm"), [18, 19], atol=1e-6)
+    assert list(rec["contours"]) == CONTOUR_NAMES
+    for n in CONTOUR_NAMES:                     # sampled where u says (mesh spacing ~2), on the right lip
+        u = rec["contours"][n]["u"]
+        assert abs(P[n][0] - 25 * u) < 3.0 and np.sign(P[n][1]) == (1 if n.startswith("upper") else -1)
+    assert np.allclose(out("d_lower_inner_L50_y_mm"), [0, -1], atol=1e-6)
+    subprocess.run([sys.executable, str(HERE / "lipcam.py"), "pose", str(tmp / "synthetic_pose.sim.lip.csv")],
+                   check=True)
+    pose = json.loads((tmp / "synthetic_pose.sim.pose.json").read_text())
+    assert set(CONTOUR_NAMES) <= set(pose["targets"][0]["points_rw"])
 
 
 # ----------------------------------------------------------------------------- stills and pose
@@ -350,13 +383,13 @@ def fake_images_npz(path, mm_per_px=0.2):
     """Rest screenshot 1920x1080; target screenshot is a 1080x1080 crop (x from 420) of a
     frame where the lips moved (synthetic frame 30: width +4, aperture +5, jaw -6 mm)."""
     N, X, k = synthetic_sequence()
-    P = [N, X[30]]
+    ids, X = with_rings(N, X, k)
+    P = [X[0], X[30]]
     sizes = [(1920, 1080, 0), (1080, 1080, 420)]
     L = RNG.uniform(0.3, 0.7, size=(2, 478, 3))
     for f, (W, H, x0) in enumerate(sizes):
         px = P[f] / mm_per_px + np.array([1920 / 2 - x0, -1080 / 3, 0])
-        for j, n in enumerate(NAMES):
-            mi = SPEC[n]["mediapipe"]
+        for j, mi in enumerate(ids):
             L[f, mi] = px[j, 0] / W, -px[j, 1] / H, -px[j, 2] / W
         r = G.IRIS_DIAMETER_MM / 2 / mm_per_px
         for ring, j in zip(G.IRIS_RINGS, (NAMES.index("canthus_in_R"), NAMES.index("canthus_in_L"))):
@@ -392,7 +425,9 @@ def test_images_process_and_pose(tmp_path):
     assert t["frames"] == [1] and t["t_ms"] is None and t["quality"]["found"]
     assert abs(t["metrics_rw"]["jaw_dy"] - (-6 / 50)) < 2e-3
     assert abs(t["points_rw"]["corner_L"][0] - 2 / 50) < 2e-3
-    assert set(t["points_rw"]) == {n for n in NAMES if SPEC[n]["role"] != "stable"}
+    assert set(t["points_rw"]) == {n for n in NAMES if SPEC[n]["role"] != "stable"} | set(CONTOUR_NAMES)
+    assert len(CONTOUR_NAMES) == 24 and pose["point_names"][-24:] == CONTOUR_NAMES
+    assert abs(t["points_rw"]["lower_inner_R50"][1] - (-5 / 50)) < 2e-3
     assert set(t["metrics_mm"]) == set(lipcam.METRICS) == set(t["metrics_rw"])
     assert t["quality"]["warnings"] == []
 
@@ -429,6 +464,61 @@ def test_image_rejects_rest_without_face(tmp_path):
     r = subprocess.run([sys.executable, str(HERE / "lipcam.py"), "image", str(blank), str(tmp_path / "t.png"),
                         "--output", str(tmp_path / "x")], capture_output=True, text=True)
     assert r.returncode != 0 and "no face found in the rest image" in r.stderr
+
+
+# ----------------------------------------------------------------------------- contours
+
+def test_contour_names_order_and_sign():
+    c = G.contour_names({"upper_outer": [0], "lower_inner": [0]}, [0.5, 0.25, 0.75])
+    assert [n for n, _, _ in c[:6]] == ["upper_outer_" + s for s in ("R75", "R50", "R25", "L25", "L50", "L75")]
+    assert [u for _, _, u in c[:6]] == [-0.75, -0.5, -0.25, 0.25, 0.5, 0.75]
+    assert len(c) == 12 and c[6][1] == "lower_inner"
+    with pytest.raises(ValueError):
+        G.contour_names({"a": [0]}, [1.5])
+
+
+def test_contour_weights_bracket_and_clamp():
+    ring_x = np.array([-10.0, -6, -2, 2, 6, 10])
+    idx, w, cl = G.contour_weights(ring_x, 0.0, 10.0, [-0.75, -0.5, 0.5, -1.2])
+    assert idx[:3].tolist() == [[0, 1], [1, 2], [3, 4]]
+    assert np.allclose(w[:3], [0.625, 0.25, 0.75])
+    assert cl.tolist() == [False, False, False, True] and idx[3].tolist() == [0, 0] and w[3] == 0
+    # the combination recovers the target x at neutral and is carried rigidly by any similarity
+    X = np.stack([ring_x, RNG.normal(size=6), RNG.normal(size=6)], -1)
+    Y = G.apply_contours(X, idx[:3], w[:3])
+    assert np.allclose(Y[:, 0], [-7.5, -5, 5])
+    s, R, t = 1.3, rot(0.4, 0.2), np.array([1.0, 2, 3])
+    assert np.allclose(G.apply_contours(G.apply(s, R, t, X), idx, w), G.apply(s, R, t, G.apply_contours(X, idx, w)))
+    # (T, m, 3) input
+    assert G.apply_contours(np.stack([X, X]), idx, w).shape == (2, 4, 3)
+
+
+def test_load_points_generates_contours(tmp_path):
+    names, spec, stable = lipcam.load_points(HERE / "points.json")
+    assert names[-24:] == CONTOUR_NAMES and names[: len(NAMES)] == NAMES
+    assert all(spec[n]["role"] == "contour" and spec[n]["mediapipe"] is None for n in CONTOUR_NAMES)
+    assert spec["upper_outer_R50"]["u"] == -0.5 and spec["upper_outer_R50"]["ring"][0] == 61
+    assert not set(stable) & {names.index(n) for n in CONTOUR_NAMES}
+    bad = dict(DOC, points=dict(SPEC, nose={"mediapipe": 1, "role": "nose"}))
+    (tmp_path / "p.json").write_text(json.dumps(bad))
+    with pytest.raises(SystemExit, match="unknown roles"):
+        lipcam.load_points(tmp_path / "p.json")
+
+
+def test_camera_contours_follow_the_lip(tmp_path):
+    k = fake_npz(tmp_path / "take.landmarks.npz")
+    out = run("process", tmp_path / "take.landmarks.npz", "--neutral", "0:10")
+    assert "warning" not in out
+    col = read_csv(tmp_path / "take.lip.csv")
+    meta = json.loads((tmp_path / "take.lip.meta.json").read_text())
+    ok = np.isfinite(col("width_mm"))
+    for side in "RL":
+        assert np.allclose(col(f"d_lower_inner_{side}50_y_mm")[ok], -5 * k[ok], atol=0.1)
+        assert np.allclose(col(f"d_lower_outer_{side}25_y_mm")[ok], -5 * k[ok], atol=0.1)
+        assert np.allclose(col(f"d_upper_outer_{side}50_y_mm")[ok], 0, atol=0.1)
+    a, b, w = meta["contour_landmarks"]["upper_outer_R50"]
+    ring = DOC["contours"]["upper_outer"]
+    assert ring.index(b) == ring.index(a) + 1 and 0 <= w <= 1
 
 
 if __name__ == "__main__":

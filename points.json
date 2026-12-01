@@ -1,5 +1,5 @@
 {
-  "_readme": "One entry per named skin point. 'mediapipe' is the Face Landmarker mesh index; 'sim' is filled automatically by sim_convert.py; set it to {'mesh': 'OrbicularisOris', 'vtx': 1234} (as JSON) to override a pick. R/L are the SUBJECT's right/left. role: lip | jaw | stable. Stable points drive head stabilisation and must not move during speech. Check every mediapipe index with the live view's index overlay (key i) before trusting it.",
+  "_readme": "One entry per named skin point. 'mediapipe' is the Face Landmarker mesh index; 'sim' is filled automatically by sim_convert.py; set it to {'mesh': 'OrbicularisOris', 'vtx': 1234} (as JSON) to override a pick. R/L are the SUBJECT's right/left. role: lip | jaw | stable | contour. Contour points are derived, not listed here: 'contours' gives four MediaPipe lip rings (subject's right corner -> left corner) and 'contour_samples' the positions u along them (fraction of half the rest mouth width from the midline), named <curve>_<R|L><25|50|75>. Stable points drive head stabilisation and must not move during speech. Check every mediapipe index with the live view's index overlay (key i) before trusting it.",
   "points": {
     "corner_R":       {"mediapipe": 61,  "sim": null, "role": "lip"},
     "corner_L":       {"mediapipe": 291, "sim": null, "role": "lip"},
@@ -19,5 +19,12 @@
     "canthus_in_L":   {"mediapipe": 362, "sim": null, "role": "stable"},
     "canthus_out_R":  {"mediapipe": 33,  "sim": null, "role": "stable"},
     "canthus_out_L":  {"mediapipe": 263, "sim": null, "role": "stable"}
-  }
+  },
+  "contours": {
+    "upper_outer": [61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291],
+    "lower_outer": [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291],
+    "upper_inner": [78, 191, 80, 81, 82, 13, 312, 311, 310, 415, 308],
+    "lower_inner": [78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308]
+  },
+  "contour_samples": [0.25, 0.5, 0.75]
 }

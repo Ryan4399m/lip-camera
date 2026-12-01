@@ -13,7 +13,8 @@ Several files are joined into one sequence in the order given. Frame 0 of the fi
 file is taken as the neutral pose for automatic point picking.
 
 These are muscle and bone surfaces, not skin, so the named points are the closest
-anatomical equivalents of what the camera tracks (see pick_points).
+anatomical equivalents of what the camera tracks (see pick_points). The 24 lip contour
+samples from points.json are picked by pick_contours and checked by check_contours.
 """
 from __future__ import annotations
 
@@ -181,6 +182,77 @@ def pick_points(frame0, faces, lips, jaw, M):
     return out, paths
 
 
+def pick_contours(frame0, faces, lips, M, picks, paths, contours):
+    """One lip-mesh vertex per contour sample (see geometry.contour_names), on the neutral frame.
+
+    Sample x: x_target = x_mid + u * half_width, from the corner picks.
+    inner curves  the corner path (upper inner midline -> corner -> lower inner midline):
+                  before the corner vertex is upper_inner, after it lower_inner; take the
+                  path vertex with x nearest x_target.
+    outer curves  in the column |x - x_target| < 1.5 h, the vertices above (upper) or below
+                  (lower) that sample's inner pick and in front of it; the most anterior one.
+                  Like upper/lower_outer, this is the anterior ridge, not the vermilion border.
+    """
+    C = frame0[lips] @ M.T
+    _, h = graph(faces[lips], frame0[lips])
+    cR, cL = C[picks["corner_R"]["vtx"]], C[picks["corner_L"]["vtx"]]
+    x_mid, half = (cR[0] + cL[0]) / 2, np.linalg.norm(cL[:2] - cR[:2]) / 2
+    halves = {}
+    for side, corner in (("R", "corner_R"), ("L", "corner_L")):
+        p = paths[corner]
+        ci = int(np.where(p == picks[corner]["vtx"])[0][0])
+        halves[side] = {"upper_inner": p[:ci], "lower_inner": p[ci + 1:]}
+    out = {}
+    for name, curve, u in sorted(contours, key=lambda c: "outer" in c[1]):   # inner first
+        side = "R" if u < 0 else "L"
+        xt = x_mid + u * half
+        if curve in ("upper_inner", "lower_inner"):
+            path = halves[side][curve]
+            if not len(path):
+                raise RuntimeError(f"{name}: the {curve} half of the {side} corner path is empty")
+            v = path[np.argmin(np.abs(C[path, 0] - xt))]
+        elif curve in ("upper_outer", "lower_outer"):
+            inner = C[out[name.replace("outer", "inner", 1)]["vtx"]]
+            col = np.where(np.abs(C[:, 0] - xt) < 1.5 * h)[0]
+            above = C[col, 1] > inner[1] if curve == "upper_outer" else C[col, 1] < inner[1]
+            cand = col[above & (C[col, 2] > inner[2])]
+            if not len(cand):
+                raise RuntimeError(f"{name}: no lip vertex in front of the inner pick at x = {xt:.2f}")
+            v = cand[np.argmax(C[cand, 2])]
+        else:
+            raise RuntimeError(f"unknown contour '{curve}'; sim_convert knows upper/lower_inner/outer")
+        out[name] = {"mesh": lips, "vtx": int(v)}
+    return out
+
+
+def check_contours(frame0, M, picks, contours):
+    """Fail loudly if the contour picks are not a sane lip outline."""
+    pos = lambda n: frame0[picks[n]["mesh"]][picks[n]["vtx"]] @ M.T
+    errs = []
+    seen = {}
+    for n, p in picks.items():
+        seen.setdefault((p["mesh"], p["vtx"]), []).append(n)
+    errs += [f"same vertex picked for {ns}" for ns in seen.values() if len(ns) > 1]
+    for curve in dict.fromkeys(c for _, c, _ in contours):
+        ns = [n for n, c, _ in contours if c == curve]
+        xs = [pos(n)[0] for n in ns]
+        if not all(b > a for a, b in zip(xs, xs[1:])):
+            errs.append(f"{curve}: x does not increase from {ns[0]} to {ns[-1]}: {np.round(xs, 3).tolist()}")
+    for n, c, _ in contours:
+        if c != "upper_outer":
+            continue
+        tag = n[len("upper_outer"):]
+        if not all(f"{k}{tag}" in picks for k in ("upper_inner", "lower_inner", "lower_outer")):
+            continue
+        ys = [pos(f"{k}{tag}")[1] for k in ("upper_outer", "upper_inner", "lower_inner", "lower_outer")]
+        if not ys[0] > ys[1] >= ys[2] > ys[3]:
+            errs.append(f"sample {tag[1:]}: need upper_outer.y > upper_inner.y >= lower_inner.y > lower_outer.y, "
+                        f"got {np.round(ys, 3).tolist()}")
+    if errs:
+        sys.exit("contour picks failed checks:\n  " + "\n  ".join(errs)
+                 + "\nCheck the --plot image; override a pick with its 'sim' entry in points.json.")
+
+
 # ----------------------------------------------------------------------------- output
 
 def jaw_rotation(J0, Jf, M):
@@ -195,7 +267,10 @@ def jaw_rotation(J0, Jf, M):
     return ang, res
 
 
-def plot(frame0, faces, lips, jaw, M, picks, paths, out):
+def plot(frame0, faces, lips, jaw, M, picks, paths, out, contour_curves=None):
+    """Front and side views of the lip mesh with the named picks (red), the corner paths
+    (blue) and the contour samples (orange, labelled R75 .. L75 along each curve)."""
+    contour_curves = contour_curves or {}
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -208,9 +283,18 @@ def plot(frame0, faces, lips, jaw, M, picks, paths, out):
         for p in paths.values():
             a.plot(C[p, i], C[p, 1], lw=1, c="tab:blue")
         for n, v in picks.items():
+            if n in contour_curves:
+                continue
             P = (J if v["mesh"] == jaw else C)[v["vtx"]]
             a.scatter(P[i], P[1], s=30, c="tab:red", zorder=3)
             a.annotate(n, (P[i], P[1]), textcoords="offset points", xytext=(5, 5), fontsize=8)
+        for curve in dict.fromkeys(contour_curves.values()):
+            ns = [n for n, c in contour_curves.items() if c == curve]
+            P = np.array([C[picks[n]["vtx"]] for n in ns])
+            a.plot(P[:, i], P[:, 1], "o-", ms=3, lw=0.8, c="tab:orange", zorder=3)
+            for n, q in zip(ns, P):
+                a.annotate(n[len(curve) + 1:], (q[i], q[1]), textcoords="offset points",
+                           xytext=(2, 4 if "upper" in curve else -9), fontsize=5, color="tab:orange")
         a.set_title(lab)
         a.set_aspect("equal")
     fig.tight_layout()
@@ -240,11 +324,22 @@ def main():
     print(f"axes {axes} -> canonical (x viewer's right, y up, z toward camera)")
 
     picks, paths = pick_points(f0, faces, a.lips, a.jaw, M)
-    spec = json.loads(Path(a.points).read_text())["points"]
+    doc = json.loads(Path(a.points).read_text())
+    spec = doc["points"]
     for n, v in spec.items():
-        if v.get("sim"):
+        if v.get("sim") and v.get("role") != "contour":
             picks[n] = {"mesh": v["sim"]["mesh"], "vtx": int(v["sim"]["vtx"])}
-    names = [n for n in spec if n in picks]
+    contours = G.contour_names(doc.get("contours") or {}, doc.get("contour_samples") or [])
+    if contours:
+        try:
+            picks.update(pick_contours(f0, faces, a.lips, M, picks, paths, contours))
+        except RuntimeError as e:
+            sys.exit(f"contour picking failed: {e}")
+        for n, _, _ in contours:                                    # manual overrides
+            if (spec.get(n) or {}).get("sim"):
+                picks[n] = {"mesh": spec[n]["sim"]["mesh"], "vtx": int(spec[n]["sim"]["vtx"])}
+    names = [n for n in spec if n in picks and spec[n].get("role") != "contour"] + [n for n, _, _ in contours]
+    check_contours(f0, M, {n: picks[n] for n in names}, contours)
 
     first = Path(a.files[0])
     out = Path(a.out) if a.out else first.with_suffix(".sim.csv")
@@ -260,12 +355,16 @@ def main():
             print(f"  frame {i}: jaw rotation {ang:+.3f} deg (rigid-fit residual {res:.1e})")
     rec = {"files": a.files, "axes": axes, "neutral_frame": 0,
            "points": {n: picks[n] for n in names},
+           "contours": {n: {"curve": c, "u": u} for n, c, u in contours},
            "position_frame0": {n: (f0[picks[n]["mesh"]][picks[n]["vtx"]] @ M.T).round(3).tolist() for n in names}}
     out.with_suffix(".points.json").write_text(json.dumps(rec, indent=2))
-    print(f"wrote {out} ({len(frames)} frames, points: {', '.join(names)})")
+    named = [n for n in names if n not in {c[0] for c in contours}]
+    print(f"wrote {out} ({len(frames)} frames, points: {', '.join(named)}"
+          + (f" + {len(contours)} contour points)" if contours else ")"))
     print(f"wrote {out.with_suffix('.points.json')}")
     if a.plot:
-        plot(f0, faces, a.lips, a.jaw, M, {n: picks[n] for n in names}, paths, out.with_suffix(".png"))
+        plot(f0, faces, a.lips, a.jaw, M, {n: picks[n] for n in names}, paths, out.with_suffix(".png"),
+             {n: c for n, c, _ in contours})
 
 
 if __name__ == "__main__":

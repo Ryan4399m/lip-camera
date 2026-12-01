@@ -257,3 +257,58 @@ def average_frames(X, frames) -> np.ndarray:
     ok = np.isfinite(sel)
     cnt = ok.sum(0)
     return np.where(cnt > 0, np.where(ok, sel, 0.0).sum(0) / np.maximum(cnt, 1), np.nan)
+
+
+# ----------------------------------------------------------------------------- lip contours
+
+def contour_names(curves, samples):
+    """[(name, curve, u)] for every curve, side and sample: <curve>_<R|L><25|50|75>.
+    u = (x - x_mid) / (rest_width / 2); the subject's right is -x, so R50 is u = -0.5.
+    Within a curve the order is R75 .. R25, L25 .. L75 (increasing x)."""
+    out = []
+    for c in curves:
+        for side, sgn in (("R", -1.0), ("L", 1.0)):
+            for s in sorted(samples, reverse=side == "R"):
+                if not 0 < s <= 1:
+                    raise ValueError(f"contour sample {s} must be in (0, 1]")
+                out.append((f"{c}_{side}{int(round(s * 100))}", c, sgn * float(s)))
+    return out
+
+
+def contour_weights(ring_x, x_mid, half_width, u):
+    """Fixed linear combination of two consecutive ring points for each sample u.
+
+    ring_x: (m,) x of the ring points at neutral, ordered from the subject's right corner
+    to the left corner. For each u the target is x = x_mid + u * half_width; the result is
+    the first consecutive pair (k, k+1) whose x values bracket it, scanning from that side's
+    corner, and w with point = (1 - w) * ring[k] + w * ring[k+1].
+    Returns idx (S, 2), w (S,), clamped (S,): a sample outside the ring's x range is
+    clamped to the nearest ring point (w = 0)."""
+    ring_x = np.asarray(ring_x, dtype=np.float64)
+    u = np.atleast_1d(np.asarray(u, dtype=np.float64))
+    m = len(ring_x)
+    if m < 2 or not np.isfinite(ring_x).all() or not np.isfinite([x_mid, half_width]).all():
+        raise ValueError("contour ring needs at least 2 finite points and a finite rest width")
+    idx = np.zeros((len(u), 2), dtype=int)
+    w = np.zeros(len(u))
+    clamped = np.zeros(len(u), dtype=bool)
+    for s, us in enumerate(u):
+        x = x_mid + us * half_width
+        ks = range(m - 1) if us < 0 else range(m - 2, -1, -1)
+        for k in ks:
+            x0, x1 = ring_x[k], ring_x[k + 1]
+            if x0 != x1 and min(x0, x1) <= x <= max(x0, x1):
+                idx[s], w[s] = (k, k + 1), (x - x0) / (x1 - x0)
+                break
+        else:
+            k = int(np.argmin(np.abs(ring_x - x)))
+            idx[s], clamped[s] = (k, k), True
+    return idx, w, clamped
+
+
+def apply_contours(X, idx, w):
+    """X: (..., m, 3) ring points -> (..., S, 3) contour points, (1 - w) X[k] + w X[k+1]."""
+    X = np.asarray(X, dtype=np.float64)
+    idx = np.asarray(idx, dtype=int)
+    w = np.asarray(w, dtype=np.float64)[:, None]
+    return (1 - w) * X[..., idx[:, 0], :] + w * X[..., idx[:, 1], :]

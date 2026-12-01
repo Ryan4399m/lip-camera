@@ -174,9 +174,41 @@ python lipcam.py process dataV22.sim.csv --neutral 0:1 --no-stabilise
   - The outer lip points are the most forward midline points of each lip (labrale superius/inferius), not the vermilion border the camera tracks, so treat `aperture_out` as approximate.
   - The chin is the bony menton; the camera sees soft tissue about 1 cm lower, which moves slightly more because it is further from the jaw's rotation axis.
   - Check the picks in `dataV22.sim.png`. To override one, set `"sim": {"mesh": "OrbicularisOris", "vtx": 1234}` for that point in `points.json`.
+- **Lip contours:** 24 extra points sample the four lip contours (see below). On the
+  simulation, one vertex is picked per curve and sample on the neutral frame:
+  - inner curves come from the corner paths (upper inner midline → corner → lower inner
+    midline): before the corner is `upper_inner`, after it `lower_inner`; the path vertex
+    with x nearest the sample is used;
+  - outer points are the **anterior ridge**, not the vermilion border: in a column
+    `|x − x_target| < 1.5·h` (h = median edge length), the most anterior vertex of the
+    upper (or lower) lip in front of that sample's inner pick, matching `upper_outer`/`lower_outer`.
+  `sim_convert` stops with an error unless all picks are distinct, x increases from R75 to
+  L75 along every curve, and `upper_outer.y > upper_inner.y ≥ lower_inner.y > lower_outer.y`
+  at every sample. They are written to the `.sim.csv` and `.sim.points.json` and drawn in
+  orange in `--plot`.
 - **Stabilisation:** the files contain no skull, and the jaw moves as a pure rotation about a fixed axis, so the skull is fixed in world space. Use `--no-stabilise`.
 - **Jaw angle:** `jaw_rot_x_deg` in the `.sim.csv` is the jaw's rigid rotation from frame 0 (positive = opening). It is exact for the simulation and, unlike chin displacement, doesn't depend on face size.
 - **Multiple files:** several files become one sequence in the order given: `python sim_convert.py pose_000.py pose_001.py ...`.
+
+## Lip contour points
+
+Six lip points under-determine a lip shape, so `points.json` also lists the four MediaPipe
+lip rings (`contours`: `upper_outer`, `lower_outer`, `upper_inner`, `lower_inner`, each from
+the subject's right corner to the left corner) and the sample positions
+(`contour_samples`: 0.25, 0.5, 0.75). That gives 4 curves × 2 sides × 3 samples = 24
+points with role `contour`, named `<curve>_<R|L><25|50|75>`, e.g. `upper_outer_R50`.
+
+- **Sample position** is `u = (x − x_mid) / (rest_width / 2)` in canonical x, with `x_mid`
+  and `rest_width` from `corner_R`/`corner_L` at neutral. The subject's right is −x, so
+  `R50` is u = −0.5. Camera and simulation points are matched by this horizontal position.
+- **Camera:** after the neutral template is built, each sample takes the two consecutive
+  ring landmarks whose x brackets it and their linear weight. Every frame uses that same
+  fixed combination, so the point follows the same piece of lip. A sample outside a ring's
+  x range is clamped to the nearest landmark with a warning. The landmarks and weights
+  used are written to `.lip.meta.json` (`contour_landmarks`).
+- **Simulation:** see *Simulation side*.
+- Contour points are never stable. `process` writes them as `d_<name>_<axis>_mm` columns
+  and `pose` includes them in `points_rw` like any other non-stable point.
 
 ## Output columns
 
