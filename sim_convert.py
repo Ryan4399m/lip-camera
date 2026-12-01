@@ -9,8 +9,13 @@ The file is parsed as data and never executed.
     python sim_convert.py dataV22.py --plot
     python lipcam.py process dataV22.sim.csv --neutral 0:1 --no-stabilise
 
-Several files are joined into one sequence in the order given. Frame 0 of the first
-file is taken as the neutral pose for automatic point picking.
+Several files are joined into one sequence in the order given. CSV frame 0 is the neutral
+pose used for automatic point picking and as the jaw-rotation reference. By default that is
+the first frame of the first file; --neutral-file/--neutral-frame choose it explicitly:
+
+    python sim_convert.py --neutral-file dataV22_AU0_neutral.py dataV22_phoneme_EH.py --plot
+
+puts suffix 1 of dataV22_AU0_neutral.py (its rest pose) first, then the frames of the files.
 
 These are muscle and bone surfaces, not skin, so the named points are the closest
 anatomical equivalents of what the camera tracks (see pick_points). The 24 lip contour
@@ -63,31 +68,69 @@ def parse_assignments(text):
     return out
 
 
-def load_frames(paths):
-    """-> list of {mesh: (n,3) array}, {mesh: faces}. Frames ordered by file, then frame number."""
-    frames, faces = [], {}
+def read_file(path, faces):
+    """One data file -> {frame suffix: {mesh: (n,3) array}}; face lists are added to `faces`.
+    Only meshes with faces (seen in this or an earlier file) are kept."""
+    per = {}
+    for name, val in parse_assignments(Path(path).read_text(encoding="utf-8", errors="replace")).items():
+        m = NAME.match(name)
+        if not m:
+            continue
+        if m["face"]:
+            faces.setdefault(m["mesh"], val)
+        else:
+            a = np.asarray(val, dtype=float)
+            if a.ndim == 2 and a.shape[1] == 3:
+                per.setdefault(int(m["frame"]), {})[m["mesh"]] = a
+    print(f"{Path(path).name}: frames {sorted(per)}, meshes {sorted(per[min(per)]) if per else []}")
+    return {k: {mesh: v for mesh, v in per[k].items() if mesh in faces} for k in sorted(per)}
+
+
+def load_frames(paths, neutral=None):
+    """-> list of {mesh: (n,3) array}, {mesh: faces}, [(path, {suffix: frame})], neutral source.
+    Frames ordered by file, then frame number. neutral = (path, K or None) puts frame K of
+    that file first (K defaults to 1 if the file has it, else 0)."""
+    frames, faces, files, source = [], {}, [], None
+    if neutral is not None:
+        path, K = neutral
+        per = read_file(path, faces)
+        if K is None:
+            K = 1 if 1 in per else 0
+        if K not in per:
+            sys.exit(f"--neutral-frame {K}: {path} has frames {sorted(per)}")
+        frames.append(per[K])
+        source = {"file": str(path), "suffix": K}
+        print(f"neutral: {Path(path).name} frame {K} -> CSV frame 0")
     for path in paths:
-        per = {}
-        for name, val in parse_assignments(Path(path).read_text(encoding="utf-8", errors="replace")).items():
-            m = NAME.match(name)
-            if not m:
-                continue
-            if m["face"]:
-                faces.setdefault(m["mesh"], val)
-            else:
-                a = np.asarray(val, dtype=float)
-                if a.ndim == 2 and a.shape[1] == 3:
-                    per.setdefault(int(m["frame"]), {})[m["mesh"]] = a
-        for k in sorted(per):
-            frames.append({mesh: v for mesh, v in per[k].items() if mesh in faces})
-        print(f"{Path(path).name}: frames {sorted(per)}, meshes {sorted(per[min(per)]) if per else []}")
+        per = read_file(path, faces)
+        files.append((path, per))
+        frames += [per[k] for k in per]
+        if source is None and per:
+            source = {"file": str(path), "suffix": min(per)}
     if not frames:
         sys.exit("no mesh frames found")
     for mesh, v in frames[0].items():
         for i, fr in enumerate(frames):
             if mesh not in fr or fr[mesh].shape != v.shape:
                 sys.exit(f"mesh {mesh} is missing or changes vertex count at frame {i}")
-    return frames, faces
+    return frames, faces, files, source
+
+
+def neutral_warning(files, lips):
+    """Without --neutral-file, warn when a '*neutral*' first file's frame 0 is not its rest pose."""
+    path, per = files[0]
+    if "neutral" not in Path(path).name.lower() or 0 not in per or 1 not in per:
+        return None
+    if lips not in per[0] or lips not in per[1] or per[0][lips].shape != per[1][lips].shape:
+        return None
+    d = float(np.abs(per[0][lips] - per[1][lips]).max())
+    if d <= 1e-3:
+        return None
+    msg = (f"warning: {Path(path).name}: frame 0 {lips} differs from frame 1 by up to {d:.3g} units, "
+           f"and frame 0 is being used as neutral. If frame 1 is the rest pose, pass "
+           f"--neutral-file {Path(path).name} (frame 1 is its default) and list only the pose files.")
+    print(msg)
+    return d
 
 
 # ----------------------------------------------------------------------------- orientation
@@ -312,13 +355,21 @@ def main():
     p.add_argument("--axes", default="auto", help="auto, or e.g. -X,Y,-Z (pipeline axes -> canonical)")
     p.add_argument("--out", help="output CSV (default <first file>.sim.csv)")
     p.add_argument("--plot", action="store_true", help="save a PNG of the picked points to check them")
+    p.add_argument("--neutral-file", help="data file holding the neutral pose; that frame becomes CSV frame 0")
+    p.add_argument("--neutral-frame", type=int,
+                   help="suffix K in x_middleres_<Mesh>K of --neutral-file (default 1 if present, else 0)")
     a = p.parse_args()
+    if a.neutral_frame is not None and not a.neutral_file:
+        sys.exit("--neutral-frame needs --neutral-file")
 
-    frames, faces = load_frames(a.files)
+    frames, faces, files, neutral_source = load_frames(
+        a.files, (a.neutral_file, a.neutral_frame) if a.neutral_file else None)
     f0 = frames[0]
     for m in (a.lips, a.jaw):
         if m not in f0:
             sys.exit(f"mesh '{m}' not found; available: {sorted(f0)}")
+    if not a.neutral_file:
+        neutral_warning(files, a.lips)
     axes = detect_axes(f0, a.lips, a.jaw) if a.axes == "auto" else a.axes
     M = G.axes_matrix(axes)
     print(f"axes {axes} -> canonical (x viewer's right, y up, z toward camera)")
@@ -353,7 +404,7 @@ def main():
                 row += [f"{x:.6f}" for x in fr[picks[n]["mesh"]][picks[n]["vtx"]] @ M.T]
             w.writerow(row)
             print(f"  frame {i}: jaw rotation {ang:+.3f} deg (rigid-fit residual {res:.1e})")
-    rec = {"files": a.files, "axes": axes, "neutral_frame": 0,
+    rec = {"files": a.files, "axes": axes, "neutral_frame": 0, "neutral_source": neutral_source,
            "points": {n: picks[n] for n in names},
            "contours": {n: {"curve": c, "u": u} for n, c, u in contours},
            "position_frame0": {n: (f0[picks[n]["mesh"]][picks[n]["vtx"]] @ M.T).round(3).tolist() for n in names}}

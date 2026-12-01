@@ -523,6 +523,46 @@ def test_camera_contours_follow_the_lip(tmp_path):
     assert ring.index(b) == ring.index(a) + 1 and 0 <= w <= 1
 
 
+def write_pipeline_file(path, frames):
+    """frames: {suffix: (lip vertices, jaw vertices)} in canonical axes -> dataV22-style file."""
+    LF, JF = lip_ring()[1], jaw_mesh()[1]
+    to_maya = lambda P: P * np.array([-1, 1, -1])
+    lines = ["#start"]
+    for f, (L, J) in frames.items():
+        lines += [f"x_middleres_OrbicularisOris{f} = {json.dumps(to_maya(L).tolist())}",
+                  f"x_middleres_OrbicularisOris_face_{f} = {json.dumps(LF)}",
+                  f"x_middleres_Jaw{f} = {json.dumps(to_maya(J).tolist())}",
+                  f"x_middleres_Jaw_face_{f} = {json.dumps(JF)}"]
+    path.write_text("\n".join(lines) + "\n")
+
+
+def test_sim_neutral_file(tmp_path):
+    L0, J0 = lip_ring()[0], jaw_mesh()[0]
+    L1 = L0.copy()
+    L1[L1[:, 1] < 0, 1] -= 1.0
+    write_pipeline_file(tmp_path / "au0_neutral.py", {0: (L0 * 1.05, J0), 1: (L0, J0)})   # suffix 1 = rest
+    write_pipeline_file(tmp_path / "pose.py", {0: (L0, J0), 1: (L1, J0)})
+    sim = lambda *a: subprocess.run([sys.executable, str(HERE / "sim_convert.py"), *map(str, a)],
+                                    check=True, capture_output=True, text=True).stdout
+    # without the option: unchanged behaviour (first file's frame 0 is neutral), plus a warning
+    out = sim(tmp_path / "au0_neutral.py", tmp_path / "pose.py", "--out", tmp_path / "old.sim.csv")
+    assert "warning" in out and "--neutral-file" in out
+    assert len(read_csv(tmp_path / "old.sim.csv")("frame")) == 4
+    assert "warning" not in sim(tmp_path / "pose.py", "--out", tmp_path / "plain.sim.csv")
+    # with it: neutral-file suffix 1 first, then the listed files' frames
+    sim("--neutral-file", tmp_path / "au0_neutral.py", tmp_path / "pose.py")
+    col = read_csv(tmp_path / "pose.sim.csv")
+    rec = json.loads((tmp_path / "pose.sim.points.json").read_text())
+    assert len(col("frame")) == 3 and rec["neutral_source"]["suffix"] == 1
+    lips = [f"{n}_{c}" for n in ("corner_R", "corner_L", "upper_inner", "lower_inner", "upper_outer_L50") for c in "xyz"]
+    assert max(abs(col(c)[0] - col(c)[1]) for c in lips) < 1e-6
+    assert np.allclose(col("lower_inner_y")[2] - col("lower_inner_y")[1], -1.0)
+    sim("--neutral-file", tmp_path / "au0_neutral.py", "--neutral-frame", 0, tmp_path / "pose.py")
+    assert abs(read_csv(tmp_path / "pose.sim.csv")("corner_L_x")[0] - 25 * 1.05) < 1.5
+    with pytest.raises(subprocess.CalledProcessError):
+        sim("--neutral-file", tmp_path / "au0_neutral.py", "--neutral-frame", 7, tmp_path / "pose.py")
+
+
 # ----------------------------------------------------------------------------- jaw angle
 
 def test_jaw_angle_recovers_known_rotation():

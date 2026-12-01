@@ -167,6 +167,27 @@ python sim_convert.py dataV22.py --plot
 python lipcam.py process dataV22.sim.csv --neutral 0:1 --no-stabilise
 ```
 
+**Choosing the neutral.** CSV frame 0 is the neutral: the frame used for point picking and
+the reference for `jaw_rot_x_deg`. Each data file holds `x_middleres_<Mesh>0` (frame 14)
+and `x_middleres_<Mesh>1` (frame 50). In every `dataV22_phoneme_*.py`, suffix 0 is the
+model's rest pose. In `dataV22_AU0_neutral.py`, **suffix 1** is the rest pose, and its suffix 0
+differs from it by up to 8.6 units, so it must not be used as frame 0. Choose the neutral
+explicitly with `--neutral-file PATH` and `--neutral-frame K` (K is the suffix; default 1
+if the file has it, otherwise 0). That frame becomes CSV frame 0, followed by the frames of
+the listed files as before. The recommended commands:
+
+```bash
+python sim_convert.py --neutral-file dataV22_AU0_neutral.py dataV22_phoneme_EH.py --plot
+python lipcam.py process dataV22_phoneme_EH.sim.csv --neutral 0:1 --no-stabilise
+python lipcam.py pose dataV22_phoneme_EH.sim.lip.csv
+```
+
+Without `--neutral-file`, frame 0 of the first file is the neutral, as before. A warning is
+printed when the first file's name contains `neutral` and its frame 0 lips differ from its
+frame 1 lips by more than 1e-3. The chosen file and suffix are recorded as `neutral_source`
+in `.sim.points.json`. (The rest poses of `dataV22_AU0_neutral.py` suffix 1 and
+`dataV22_phoneme_EH.py` suffix 0 agree to within 5e-6 units, which is float32 rounding.)
+
 - **Orientation** is detected from where the lips sit relative to the jaw. The dataV22 face looks down −Z with Y up, so its axes map as `-X,Y,-Z`, and the CSV is written already in the canonical frame.
 - **Points** come from the lip mesh (`OrbicularisOris`) and the jaw bone (`Jaw`), not skin:
   - The mouth corners are the lateral ends of the opening, found as the extreme of the shortest surface path around each corner.
@@ -187,7 +208,7 @@ python lipcam.py process dataV22.sim.csv --neutral 0:1 --no-stabilise
   at every sample. They are written to the `.sim.csv` and `.sim.points.json` and drawn in
   orange in `--plot`.
 - **Stabilisation:** the files contain no skull, and the jaw moves as a pure rotation about a fixed axis, so the skull is fixed in world space. Use `--no-stabilise`.
-- **Jaw angle:** `jaw_rot_x_deg` in the `.sim.csv` is the jaw's rigid rotation from frame 0 (positive = opening). It is exact for the simulation and, unlike chin displacement, doesn't depend on face size.
+- **Jaw angle:** `jaw_rot_x_deg` in the `.sim.csv` is the jaw's rigid rotation from CSV frame 0, the neutral (positive = opening). It is exact for the simulation and, unlike chin displacement, doesn't depend on face size.
 - **Multiple files:** several files become one sequence in the order given: `python sim_convert.py pose_000.py pose_001.py ...`.
 
 ## Jaw opening angle
