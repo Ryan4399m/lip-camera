@@ -190,6 +190,21 @@ python lipcam.py process dataV22.sim.csv --neutral 0:1 --no-stabilise
 - **Jaw angle:** `jaw_rot_x_deg` in the `.sim.csv` is the jaw's rigid rotation from frame 0 (positive = opening). It is exact for the simulation and, unlike chin displacement, doesn't depend on face size.
 - **Multiple files:** several files become one sequence in the order given: `python sim_convert.py pose_000.py pose_001.py ...`.
 
+## Jaw opening angle
+
+The model's jaw is long relative to its mouth, so chin drop in rest-width units doesn't
+carry over between faces; the angle does. `process` writes `jaw_rot_x_deg` (positive =
+opening) for both kinds of input, and `pose` reports it per target.
+
+- **Simulation:** the exact rigid-fit angle from the `.sim.csv`, passed through unchanged.
+- **Camera:** `θ = degrees(asin(clip(−jaw_dy_mm / D_mm, −1, 1)))`, with
+  `D_mm = jaw_lever_ratio × H_mm` and `H_mm` the vertical distance from `nasion` (168) to
+  `chin` (152) at neutral. `D` stands for the horizontal condyle–menton distance, which the
+  camera can't see. `--jaw-lever-ratio` (default 0.65) is an **approximate,
+  anthropometric** adult value; it, `nasion_chin_mm` and `jaw_lever_mm` are written to
+  `.lip.meta.json`. Treat camera angles as estimates, good for comparing poses of the same
+  speaker rather than as absolute angles.
+
 ## Lip contour points
 
 Six lip points under-determine a lip shape, so `points.json` also lists the four MediaPipe
@@ -221,6 +236,7 @@ points with role `contour`, named `<curve>_<R|L><25|50|75>`, e.g. `upper_outer_R
 | `aperture_in`, `aperture_out` | Signed vertical gap between inner (13/14) or outer (0/17) lip midpoints. Negative means the points crossed, which is usually tracker error. |
 | `jaw_dx/dy/dz` | Chin displacement from neutral. |
 | `protrusion_z` | Mean forward motion of the outer lip midpoints. See limitations. |
+| `jaw_rot_x_deg` | Jaw opening angle in degrees (positive = opening). Exact for the simulation, estimated for the camera (see *Jaw opening angle*). |
 | `d_<point>_<axis>_mm` | Per-point displacement from neutral. |
 
 Every metric has a `_mm` and a `_rw` (divided by rest mouth width) version. Axes: x toward the viewer's right, y up, z toward the camera. R and L in point names mean the subject's right and left.

@@ -341,6 +341,8 @@ def test_sim_convert_on_pipeline_format(tmp_path=None):
                    check=True)
     pose = json.loads((tmp / "synthetic_pose.sim.pose.json").read_text())
     assert set(CONTOUR_NAMES) <= set(pose["targets"][0]["points_rw"])
+    assert np.allclose(out("jaw_rot_x_deg"), [0, 5.0], atol=1e-5)          # exact sim angle passed through
+    assert abs(pose["targets"][0]["jaw_rot_x_deg"] - 5.0) < 1e-5
 
 
 # ----------------------------------------------------------------------------- stills and pose
@@ -519,6 +521,34 @@ def test_camera_contours_follow_the_lip(tmp_path):
     a, b, w = meta["contour_landmarks"]["upper_outer_R50"]
     ring = DOC["contours"]["upper_outer"]
     assert ring.index(b) == ring.index(a) + 1 and 0 <= w <= 1
+
+
+# ----------------------------------------------------------------------------- jaw angle
+
+def test_jaw_angle_recovers_known_rotation():
+    D = 76.7
+    pivot = np.array([0.0, -40.0, -60.0])
+    chin = pivot + np.array([0.0, 0.0, D])                      # chin D in front of the axis, level with it
+    for deg in (-5.0, 0.0, 3.07, 10.0, 25.0):
+        th = np.radians(deg)                                    # opening: chin down and back, about +x
+        Rx = np.array([[1, 0, 0], [0, np.cos(th), -np.sin(th)], [0, np.sin(th), np.cos(th)]])
+        moved = (chin - pivot) @ Rx.T + pivot
+        assert abs(G.jaw_angle_deg(moved[1] - chin[1], D) - deg) < 1e-9
+    assert np.isnan(G.jaw_angle_deg(np.nan, D)) and G.jaw_angle_deg(-2 * D, D) == 90.0
+    with pytest.raises(ValueError):
+        G.jaw_angle_deg(1.0, 0.0)
+
+
+def test_camera_jaw_angle_column(tmp_path):
+    k = fake_npz(tmp_path / "take.landmarks.npz")
+    run("process", tmp_path / "take.landmarks.npz", "--neutral", "0:10", "--jaw-lever-ratio", "0.7")
+    col = read_csv(tmp_path / "take.lip.csv")
+    meta = json.loads((tmp_path / "take.lip.meta.json").read_text())
+    assert meta["jaw_lever_ratio"] == 0.7 and "approximate, anthropometric" in meta["jaw_lever_note"]
+    assert abs(meta["nasion_chin_mm"] - 118) < 0.2
+    ok = np.isfinite(col("width_mm"))
+    expect = np.degrees(np.arcsin(6 * k / (0.7 * 118)))
+    assert np.allclose(col("jaw_rot_x_deg")[ok], expect[ok], atol=0.1)
 
 
 if __name__ == "__main__":

@@ -312,3 +312,19 @@ def apply_contours(X, idx, w):
     idx = np.asarray(idx, dtype=int)
     w = np.asarray(w, dtype=np.float64)[:, None]
     return (1 - w) * X[..., idx[:, 0], :] + w * X[..., idx[:, 1], :]
+
+
+# ----------------------------------------------------------------------------- jaw angle
+
+# Horizontal condyle-menton distance as a fraction of nasion-menton height. An approximate,
+# anthropometric adult value; only used for camera data, where the condyle is not visible.
+JAW_LEVER_RATIO = 0.65
+
+
+def jaw_angle_deg(jaw_dy, lever):
+    """Jaw opening angle (degrees, positive = opening) from the chin's vertical displacement,
+    for a chin a horizontal distance `lever` in front of the rotation axis:
+    theta = asin(clip(-jaw_dy / lever, -1, 1)). jaw_dy and lever in the same units."""
+    if not lever > 0:
+        raise ValueError(f"jaw lever must be positive, got {lever}")
+    return np.degrees(np.arcsin(np.clip(-np.asarray(jaw_dy, dtype=np.float64) / lever, -1.0, 1.0)))

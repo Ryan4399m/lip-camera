@@ -688,7 +688,7 @@ def load_camera(a, inp, names, spec):
     meta.update(scale_source=src, iris_mm_per_px=iris_scale)
     if iris_scale and "ruler" in src and abs(mm / iris_scale - 1) > 0.15:
         print(f"warning: ruler ({mm:.4f}) and iris ({iris_scale:.4f}) scales differ by more than 15%")
-    return P, found, d["t_ms"].astype(float), (a0, a1), mm, meta, rings
+    return P, found, d["t_ms"].astype(float), (a0, a1), mm, meta, {"rings": rings}
 
 
 def fill_contours(Q, neutral, names, spec, rings):
@@ -738,10 +738,34 @@ def load_maya(a, inp, names, stable):
     found = np.isfinite(P[:, cols]).all(axis=(1, 2))
     a0, a1 = parse_range(a.neutral or "0:10", len(P))
     frames = np.array([float(r["frame"]) for r in rows])
+    jaw_rot = np.array([float(r["jaw_rot_x_deg"]) if r.get("jaw_rot_x_deg") else np.nan for r in rows])
     meta = {"kind": "simulation", "input_kind": "simulation",
             "maya_axes": a.maya_axes, "maya_frames": [frames[0], frames[-1]],
             "scale_source": f"{a.maya_mm_per_unit} mm per Maya unit"}
-    return P, found, np.full(len(P), np.nan), (a0, a1), a.maya_mm_per_unit, meta, []
+    extra = {"rings": [], "jaw_rot_x_deg": jaw_rot if "jaw_rot_x_deg" in rows[0] else None}
+    return P, found, np.full(len(P), np.nan), (a0, a1), a.maya_mm_per_unit, meta, extra
+
+
+JAW_LEVER_NOTE = ("approximate, anthropometric: horizontal condyle-menton distance taken as "
+                  "jaw_lever_ratio x nasion-menton height at neutral")
+
+
+def jaw_angle(a, extra, m, neutral, names, meta, is_cam):
+    """Jaw opening angle per frame (degrees, positive = opening). Simulation: the exact
+    rigid-fit angle from the .sim.csv. Camera: from chin drop over an estimated lever."""
+    T = len(m["jaw_dy"])
+    if not is_cam:
+        meta["jaw_rot_source"] = "simulation: rigid fit of the jaw mesh against sim frame 0 (sim_convert.py)"
+        return extra.get("jaw_rot_x_deg") if extra.get("jaw_rot_x_deg") is not None else np.full(T, np.nan)
+    meta.update(jaw_lever_ratio=a.jaw_lever_ratio, jaw_lever_note=JAW_LEVER_NOTE)
+    if "nasion" not in names or not np.isfinite(neutral[[names.index("nasion"), names.index("chin")], 1]).all():
+        print("warning: no nasion at neutral; jaw_rot_x_deg left empty")
+        return np.full(T, np.nan)
+    H = abs(float(neutral[names.index("nasion"), 1] - neutral[names.index("chin"), 1]))
+    lever = a.jaw_lever_ratio * H
+    meta.update(jaw_rot_source="camera: asin(-jaw_dy / (jaw_lever_ratio x nasion-chin height))",
+                nasion_chin_mm=H, jaw_lever_mm=lever)
+    return G.jaw_angle_deg(m["jaw_dy"], lever)
 
 
 def cmd_process(a):
@@ -749,9 +773,12 @@ def cmd_process(a):
     inp = Path(a.input)
     is_cam = inp.suffix == ".npz"
     if is_cam:
-        P, found, t_ms, (a0, a1), mm, meta, rings = load_camera(a, inp, names, spec)
+        P, found, t_ms, (a0, a1), mm, meta, extra = load_camera(a, inp, names, spec)
     else:
-        P, found, t_ms, (a0, a1), mm, meta, rings = load_maya(a, inp, names, stable)
+        P, found, t_ms, (a0, a1), mm, meta, extra = load_maya(a, inp, names, stable)
+    rings = extra["rings"]
+    if not a.jaw_lever_ratio > 0:
+        sys.exit("--jaw-lever-ratio must be positive")
     planar = {"2d": True, "3d": False, "auto": is_cam}[a.fit]
 
     if a.no_stabilise:
@@ -768,13 +795,14 @@ def cmd_process(a):
         Q, neutral = Q[:, : len(names)], neutral[: len(names)]
     Q, neutral, rms = Q * mm, neutral * mm, rms * mm
     m, rest = G.frontal_metrics(Q, neutral, names)
+    jaw_rot = jaw_angle(a, extra, m, neutral, names, meta, is_cam)
 
     if neutral[names.index("corner_R"), 0] > neutral[names.index("corner_L"), 0]:
         print("warning: corner_R is right of corner_L at neutral. Mirrored video, swapped labels, or wrong --maya-axes?")
 
     moving = [j for j in range(len(names)) if j not in stable]
     header = ["frame", "t_ms", "found", "stab_rms_mm", "stab_scale"]
-    header += [f"{k}_mm" for k in METRICS] + [f"{k}_rw" for k in METRICS]
+    header += [f"{k}_mm" for k in METRICS] + [f"{k}_rw" for k in METRICS] + ["jaw_rot_x_deg"]
     header += [f"d_{names[j]}_{c}_mm" for j in moving for c in "xyz"]
     out = sibling(base_of(inp), ".lip.csv")
 
@@ -786,7 +814,7 @@ def cmd_process(a):
         w.writerow(header)
         for i in range(len(Q)):
             row = [i, fmt(t_ms[i]), int(found[i]), fmt(rms[i]), fmt(sc[i])]
-            row += [fmt(m[k][i]) for k in METRICS] + [fmt(m[k][i] / rest) for k in METRICS]
+            row += [fmt(m[k][i]) for k in METRICS] + [fmt(m[k][i] / rest) for k in METRICS] + [fmt(jaw_rot[i])]
             row += [fmt(v) for j in moving for v in Q[i, j] - neutral[j]]
             w.writerow(row)
 
@@ -1028,6 +1056,9 @@ def main():
     s.add_argument("--no-stabilise", action="store_true", help="skip stabilisation (e.g. skull fixed in the sim)")
     s.add_argument("--maya-axes", default="X,Y,Z", help="Maya axes -> canonical (x right, y up, z toward camera)")
     s.add_argument("--maya-mm-per-unit", type=float, default=0.962)
+    s.add_argument("--jaw-lever-ratio", type=float, default=G.JAW_LEVER_RATIO,
+                   help="camera jaw angle: horizontal condyle-menton distance / nasion-menton height "
+                        "(approximate, anthropometric; default %(default)s)")
     s.set_defaults(fn=cmd_process)
 
     s = sub.add_parser("pose", help=".lip.csv (+ .lip.meta.json) -> .pose.json target pose(s)")
